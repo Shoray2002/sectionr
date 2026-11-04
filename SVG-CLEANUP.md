@@ -7,10 +7,16 @@ Sectionr now cleans the fitted strokes before both preview and SVG export:
 - Join shared endpoints to reduce pen lifts.
 - Order strokes by their nearest endpoint, reversing paths when useful. Large
   drawings use a spatial index rather than falling back to page-coordinate order.
+- Bridge breaks of up to one pen width with a short straight line. Visibility
+  clipping leaves thousands of sub-pen-width gaps between strokes that cost a pen
+  lift each; the round pen caps already touch across them, so the ink is unchanged.
+- Report an estimated plot time (pen-down and pen-up travel at AxiDraw-style
+  speeds plus a fixed cost per lift; constants in `plotter.js`, calibrate against
+  one real plot). Pen lifts dominate on dense models.
 
 Nonlinear cubic control points, pen width, corners and distinct close parallel
 features remain intact. The overlap tolerance covers floating-point/export
-rounding, not the pen width. No raster skeletonization or additional curve fitting
+rounding; only gap bridging uses the pen width. No raster skeletonization or additional curve fitting
 is used. Visible and hidden ink are cleaned separately.
 
 To clean an existing **Sectionr-exported** SVG without replacing the original:

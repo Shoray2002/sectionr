@@ -84,3 +84,10 @@ for ( let i = 0; i < waveFlat.length; i += 2 ) {
 const svg = curvesPath( [ fitPolyline( [ 0, -2, 0, 2 ], 0 ) ], 0, -2 );
 assert.equal( svg, 'M0.000000 0.000000L0.000000 4.000000', 'view up (-Z) belongs at the top of the SVG' );
 console.log( 'linework: stitching, visibility gaps, sharp corners, smooth closed curves and SVG orientation passed' );
+
+// Sub-pen-width breaks are bridged (one lift saved); wider gaps stay separate.
+const broken = [ fitPolyline( [ 0, 0, 1, 0 ], 0 ), fitPolyline( [ 1.08, 0.02, 2, 0 ], 0 ), fitPolyline( [ 2.5, 0, 3, 0 ], 0 ) ];
+assert.equal( cleanPlotterCurves( broken, 1e-8, 0 ).length, 3 );
+const bridged = cleanPlotterCurves( broken, 1e-8, 0.1 );
+assert.equal( bridged.length, 2, 'bridge gaps below the tolerance only' );
+assert( bridged.some( p => p.length === 3 && polyLen( flattenCurves( p, 1e-6 ) ) < 2 + 0.2 ), 'the bridge is a short straight connector' );

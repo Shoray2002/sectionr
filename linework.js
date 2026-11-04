@@ -330,7 +330,9 @@ export function curvesPath( paths, minX, minZ ) {
 }
 
 // Keep actual cubics: raster skeletons and curve refitting would change the art.
-export function cleanPlotterCurves( paths, epsilon ) {
+// Ends within `gap` are bridged with a short line: visibility clipping leaves
+// sub-pen-width breaks that cost a pen lift each but no visible ink.
+export function cleanPlotterCurves( paths, epsilon, gap = 0 ) {
 
 	const lines = [], curves = [], seen = new Set();
 	for ( const path of paths ) for ( const c of path ) {
@@ -361,33 +363,54 @@ export function cleanPlotterCurves( paths, epsilon ) {
 		curves.push( [ a, a, b, b ] );
 
 	}
-	// Exact shared endpoints can be plotted continuously, even at junctions.
-	const key = p => `${ p[ 0 ].toFixed( 6 ) },${ p[ 1 ].toFixed( 6 ) }`;
-	const adjacent = new Map();
-	curves.forEach( ( c, i ) => {
+	// Shared endpoints can be plotted continuously, even at junctions. Each
+	// endpoint welds to the first representative within `weld`, so a bridge is
+	// never longer than twice the gap.
+	const weld = Math.max( gap, 1e-6 ), cells = new Map(), reps = [];
+	const key = p => {
 
-		for ( const p of [ c[ 0 ], c[ 3 ] ] ) {
+		const gx = Math.floor( p[ 0 ] / weld ), gy = Math.floor( p[ 1 ] / weld );
+		let best = - 1, bestD = weld * weld;
+		for ( let dx = - 1; dx <= 1; dx ++ ) for ( let dy = - 1; dy <= 1; dy ++ ) {
 
-			const k = key( p );
-			if ( ! adjacent.has( k ) ) adjacent.set( k, [] );
-			adjacent.get( k ).push( i );
+			for ( const i of cells.get( `${ gx + dx },${ gy + dy }` ) || [] ) {
+
+				const d = ( reps[ i ][ 0 ] - p[ 0 ] ) ** 2 + ( reps[ i ][ 1 ] - p[ 1 ] ) ** 2;
+				if ( d <= bestD ) { best = i; bestD = d; }
+
+			}
 
 		}
+		if ( best !== - 1 ) return best;
+		const k = `${ gx },${ gy }`;
+		if ( ! cells.has( k ) ) cells.set( k, [] );
+		cells.get( k ).push( reps.length ); reps.push( p );
+		return reps.length - 1;
 
-	} );
+	};
+	const adjacent = new Map();
+	const ids = curves.map( ( c, i ) => [ c[ 0 ], c[ 3 ] ].map( p => {
+
+		const k = key( p );
+		if ( ! adjacent.has( k ) ) adjacent.set( k, [] );
+		adjacent.get( k ).push( i );
+		return k;
+
+	} ) );
 	const used = new Set(), result = [];
 	const walk = start => {
 
-		let at = start;
+		let at = start, point = null;
 		const path = [];
 		for ( ;; ) {
 
 			const next = adjacent.get( at ).find( i => ! used.has( i ) );
 			if ( next === undefined ) break;
 			used.add( next );
-			const c = curves[ next ];
-			const directed = key( c[ 0 ] ) === at ? c : c.slice().reverse();
-			path.push( directed ); at = key( directed[ 3 ] );
+			const c = curves[ next ], forward = ids[ next ][ 0 ] === at;
+			const directed = forward ? c : c.slice().reverse();
+			if ( point && ( point[ 0 ] !== directed[ 0 ][ 0 ] || point[ 1 ] !== directed[ 0 ][ 1 ] ) ) path.push( [ point, point, directed[ 0 ], directed[ 0 ] ] );
+			path.push( directed ); point = directed[ 3 ]; at = ids[ next ][ forward ? 1 : 0 ];
 
 		}
 		if ( path.length ) result.push( path );

@@ -2,8 +2,8 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { DOMParser, XMLSerializer } from '@xmldom/xmldom';
-import { cleanPlotterCurves, curvesPath, flattenCurves, polyLen } from '../linework.js';
-import { sortPlotterCurves } from '../plotter.js';
+import { cleanPlotterCurves, curvesPath, flattenCurves } from '../linework.js';
+import { sortPlotterCurves, plotEstimate } from '../plotter.js';
 
 function parsePath( d ) {
 
@@ -34,19 +34,7 @@ function parsePath( d ) {
 
 function metrics( paths, mm ) {
 
-	let penDown = 0, penUp = 0;
-	paths.forEach( ( p, i ) => {
-
-		penDown += polyLen( flattenCurves( p, 0.001 / mm ) ) * mm;
-		if ( i ) {
-
-			const a = paths[ i - 1 ].at( - 1 )[ 3 ], b = p[ 0 ][ 0 ];
-			penUp += Math.hypot( b[ 0 ] - a[ 0 ], b[ 1 ] - a[ 1 ] ) * mm;
-
-		}
-
-	} );
-	return { strokes: paths.length, penDownMm: penDown, penUpMm: penUp };
+	return plotEstimate( paths.map( p => flattenCurves( p, 0.001 / mm ) ), mm );
 
 }
 
@@ -70,7 +58,8 @@ export function cleanSvg( source ) {
 		if ( el.getAttribute( 'fill' ) !== 'none' || el.getAttribute( 'stroke-linecap' ) !== 'round' || el.getAttribute( 'stroke-linejoin' ) !== 'round' || ! /^#[\da-f]{3}(?:[\da-f]{3})?$/i.test( el.getAttribute( 'stroke' ) ) || ! Number.isFinite( strokeWidth ) || strokeWidth <= 0 ) throw new Error( 'Expected opaque, round, unfilled strokes. Removing real fills would change the artwork.' );
 		const before = parsePath( el.getAttribute( 'd' ) );
 		// Exported coordinates have six decimals: allow only serialization noise.
-		const after = sortPlotterCurves( cleanPlotterCurves( before, 2e-6 ) );
+		// Breaks up to one pen width are bridged; the round pen caps already touch there.
+		const after = sortPlotterCurves( cleanPlotterCurves( before, 2e-6, strokeWidth ) );
 		el.setAttribute( 'd', curvesPath( after, 0, 0 ) );
 		report.push( { before: metrics( before, mm ), after: metrics( after, mm ) } );
 

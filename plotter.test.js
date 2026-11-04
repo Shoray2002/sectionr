@@ -1,6 +1,6 @@
 // node plotter.test.js
 import assert from 'node:assert';
-import { projectionSettings, sortPlotterPolylines, sortPlotterCurves } from './plotter.js';
+import { projectionSettings, sortPlotterPolylines, sortPlotterCurves, plotEstimate, formatDuration } from './plotter.js';
 
 assert.deepEqual( projectionSettings( 'outline', 50, true ), { angleThreshold: 180, includeIntersectionEdges: false } );
 assert.deepEqual( projectionSettings( 'plotter', 50, true ), { angleThreshold: 70, includeIntersectionEdges: false } );
@@ -32,3 +32,8 @@ const curve = [ [ 10, 0 ], [ 9, 5 ], [ 3, 5 ], [ 2, 0 ] ];
 assert.deepEqual( sortPlotterCurves( [ [ curve ], [ [ [ 0, 0 ], [ 0, 0 ], [ 1, 0 ], [ 1, 0 ] ] ] ] )[ 1 ], [ curve.slice().reverse() ] );
 
 console.log( 'ok' );
+
+// Plot time: pen-down and pen-up travel at their speeds plus one lift per stroke.
+const estimate = plotEstimate( [ [ 0, 0, 100, 0 ], [ 100, 10, 200, 10 ] ], 1, { penDownMmPerS: 100, penUpMmPerS: 200, liftSeconds: 0.5 } );
+assert.deepEqual( estimate, { strokes: 2, penDownMm: 200, penUpMm: 10, seconds: 2 + 0.05 + 1 } );
+assert.equal( formatDuration( 3 * 3600 + 24 * 60 ), '3h 24m' );

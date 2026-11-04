@@ -27,7 +27,7 @@ import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeome
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { invoke } from '@tauri-apps/api/core';
-import { sortPlotterCurves } from './plotter.js';
+import { sortPlotterCurves, plotEstimate, formatDuration } from './plotter.js';
 import { buildPolylines, simplifyPoly, fitPolyline, flattenCurves, curvesPath, cleanPlotterCurves } from './linework.js';
 
 const API = 'http://127.0.0.1:8787';
@@ -451,7 +451,6 @@ async function generate() {
 		const { vis, hid } = decodeProject( await res.arrayBuffer() );
 		rawVis = vis; rawHid = hid;
 		rebuildLines( fitPreview ); // dedupe + stitch + speckle-filter, then draw
-		outputContainer.innerText = `${ visPolys.length } visible + ${ hidPolys.length } hidden strokes`;
 
 	} catch ( e ) {
 
@@ -576,9 +575,10 @@ function rebuildLines( fitPreview = true ) {
 	const eps = rawMaxDim * 1e-4; // 0.03mm at the standard 300mm print size
 	const minLen = rawMaxDim * params.minLineFrac / 100;
 	const tolerance = rawMaxDim * params.simplifyFrac / 100;
+	const gap = params.strokeWidth * rawMaxDim / 300; // one pen width at the 300mm print size
 	const prepare = raw => sortPlotterCurves( cleanPlotterCurves( buildPolylines( raw, eps, minLen ).map( p =>
 		simplifyPoly( p, ( tolerance * ( params.smoothCurves ? 0.25 : 1 ) ) ** 2 )
-	).map( p => fitPolyline( p, params.smoothCurves ? tolerance * 0.75 : 0 ) ), rawMaxDim * 1e-9 ) );
+	).map( p => fitPolyline( p, params.smoothCurves ? tolerance * 0.75 : 0 ) ), rawMaxDim * 1e-9, gap ) );
 	visCurves = prepare( rawVis );
 	hidCurves = prepare( rawHid );
 	visPolys = visCurves.map( c => flattenCurves( c, rawMaxDim / 300 * 0.01 ) );
@@ -590,6 +590,9 @@ function rebuildLines( fitPreview = true ) {
 	updateLineWidth();
 	if ( fitPreview ) framePreview();
 	$( 'downloadSVG' ).disabled = visPolys.length === 0;
+	const plotted = params.displayDrawThroughProjection ? visPolys.concat( hidPolys ) : visPolys;
+	const { penDownMm, penUpMm, seconds } = plotEstimate( plotted, 300 / maxDim );
+	outputContainer.innerText = `${ visPolys.length } visible + ${ hidPolys.length } hidden strokes · ~${ formatDuration( seconds ) } to plot (${ ( penDownMm / 1000 ).toFixed( 1 ) } m ink, ${ ( penUpMm / 1000 ).toFixed( 1 ) } m travel, ${ plotted.length } lifts)`;
 
 }
 

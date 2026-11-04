@@ -1,3 +1,32 @@
+import { polyLen } from './linework.js';
+
+// ponytail: AxiDraw-style defaults (25%/75% speed, ~0.5 s per lift+lower).
+// Time one real plot and adjust. Corner deceleration is ignored, so dense
+// drawings run somewhat longer than estimated.
+export const PLOTTER = { penDownMmPerS: 95, penUpMmPerS: 285, liftSeconds: 0.5 };
+
+// polys are flattened strokes [x, y, x, y, ...] in model units; mm scales them to paper.
+export function plotEstimate( polys, mm, plotter = PLOTTER ) {
+
+	let penDownMm = 0, penUpMm = 0;
+	polys.forEach( ( p, i ) => {
+
+		penDownMm += polyLen( p ) * mm;
+		if ( i ) penUpMm += Math.hypot( p[ 0 ] - polys[ i - 1 ].at( - 2 ), p[ 1 ] - polys[ i - 1 ].at( - 1 ) ) * mm;
+
+	} );
+	const seconds = penDownMm / plotter.penDownMmPerS + penUpMm / plotter.penUpMmPerS + polys.length * plotter.liftSeconds;
+	return { strokes: polys.length, penDownMm, penUpMm, seconds };
+
+}
+
+export function formatDuration( seconds ) {
+
+	const m = Math.round( seconds / 60 );
+	return m >= 60 ? `${ Math.floor( m / 60 ) }h ${ m % 60 }m` : `${ m }m`;
+
+}
+
 export function projectionSettings( style, angleThreshold, includeIntersectionEdges ) {
 
 	if ( style === 'outline' ) return { angleThreshold: 180, includeIntersectionEdges: false };
