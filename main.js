@@ -55,6 +55,7 @@ const params = {
 	simplifyFrac: 0.06, // curve tolerance as % of longest side (0.18mm at 300mm)
 	smooth: 0,          // Taubin smoothing passes in the sidecar (re-project to apply)
 	hiddenGroups: [],   // model parts (OBJ groups / glTF nodes) left out of the projection
+	autoGenerate: true, // re-project after orientation or projection changes (off for very heavy models)
 };
 let groups = []; // [{ name, tris }] of the loaded model
 
@@ -103,6 +104,7 @@ function init() {
 	gizmo = new TransformControls( camera, renderer.domElement );
 	gizmo.setMode( 'rotate' );
 	gizmo.addEventListener( 'change', () => needsRender = true );
+	gizmo.addEventListener( 'dragging-changed', ( e ) => { if ( ! e.value ) scheduleGenerate(); } );
 	scene.add( gizmo.getHelper() );
 
 	// --- projection preview (flat, top-down ortho — white = paper) ---
@@ -164,7 +166,7 @@ function $( id ) { return document.getElementById( id ); }
 // startup and after loading a config, so the UI always reflects params.
 function syncUI() {
 
-	for ( const id of [ 'displayDrawThroughProjection', 'includeIntersectionEdges', 'smoothCurves', 'visibilityCullMeshes', 'decimate' ] ) $( id ).checked = params[ id ];
+	for ( const id of [ 'displayDrawThroughProjection', 'includeIntersectionEdges', 'smoothCurves', 'visibilityCullMeshes', 'decimate', 'autoGenerate' ] ) $( id ).checked = params[ id ];
 	$( 'angleThreshold' ).value = params.angleThreshold;
 	$( 'angleVal' ).textContent = params.angleThreshold;
 	$( 'projectionStyle' ).value = params.projectionStyle;
@@ -197,6 +199,7 @@ let regenTimer;
 function scheduleGenerate() {
 
 	clearTimeout( regenTimer );
+	if ( ! params.autoGenerate || ! model ) return;
 	regenTimer = setTimeout( () => $( 'regenerate' ).disabled ? scheduleGenerate() : generate(), 600 );
 
 }
@@ -236,21 +239,23 @@ function bindUI() {
 	const bindCheck = ( id, onChange ) => $( id ).addEventListener( 'change', () => { params[ id ] = $( id ).checked; if ( onChange ) onChange(); } );
 
 	bindCheck( 'displayDrawThroughProjection', () => { previewNeedsRender = true; if ( params.displayDrawThroughProjection && ! hidPolys.length ) scheduleRebuild(); } ); // hidden ink is cleaned only when shown
-	bindCheck( 'includeIntersectionEdges' );
+	bindCheck( 'includeIntersectionEdges', scheduleGenerate );
+	bindCheck( 'autoGenerate' );
 	bindCheck( 'smoothCurves', scheduleRebuild );
-	bindCheck( 'visibilityCullMeshes' );
-	bindCheck( 'decimate' );
+	bindCheck( 'visibilityCullMeshes', scheduleGenerate );
+	bindCheck( 'decimate', scheduleGenerate );
 
 	$( 'projectionStyle' ).addEventListener( 'change', ( e ) => {
 
 		params.projectionStyle = e.target.value;
 		$( 'angleThreshold' ).disabled = params.projectionStyle !== 'detailed';
 		$( 'includeIntersectionEdges' ).disabled = params.projectionStyle !== 'detailed';
+		scheduleGenerate();
 
 	} );
-	$( 'angleThreshold' ).addEventListener( 'input', ( e ) => { params.angleThreshold = + e.target.value; $( 'angleVal' ).textContent = e.target.value; } );
-	$( 'smooth' ).addEventListener( 'input', ( e ) => { params.smooth = + e.target.value; $( 'smoothVal' ).textContent = e.target.value; } );
-	$( 'simplifyBudget' ).addEventListener( 'input', ( e ) => { params.simplifyBudget = + e.target.value; $( 'budgetVal' ).textContent = fmtBudget( params.simplifyBudget ); } );
+	$( 'angleThreshold' ).addEventListener( 'input', ( e ) => { params.angleThreshold = + e.target.value; $( 'angleVal' ).textContent = e.target.value; scheduleGenerate(); } );
+	$( 'smooth' ).addEventListener( 'input', ( e ) => { params.smooth = + e.target.value; $( 'smoothVal' ).textContent = e.target.value; scheduleGenerate(); } );
+	$( 'simplifyBudget' ).addEventListener( 'input', ( e ) => { params.simplifyBudget = + e.target.value; $( 'budgetVal' ).textContent = fmtBudget( params.simplifyBudget ); if ( params.decimate ) scheduleGenerate(); } );
 
 	const bindColor = ( id, line ) => $( id ).addEventListener( 'input', ( e ) => { params[ id ] = e.target.value; line.material.color.set( e.target.value ); previewNeedsRender = true; } );
 	bindColor( 'visibleColor', projection );
@@ -262,11 +267,10 @@ function bindUI() {
 	$( 'previewBg' ).addEventListener( 'change', ( e ) => { params.previewBg = e.target.value; previewRenderer.setClearColor( params.previewBg, 1 ); previewNeedsRender = true; } );
 
 	$( 'open' ).addEventListener( 'click', openModel );
-	$( 'reset' ).addEventListener( 'click', () => { if ( model ) { group.quaternion.identity(); needsRender = true; } } );
 
 	// orientation snaps (absolute view) + flips (relative 180° turn about a world axis)
 	const AX = new Vector3( 1, 0, 0 ), AY = new Vector3( 0, 1, 0 ), AZ = new Vector3( 0, 0, 1 ), _q = new Quaternion();
-	const snap = ( fn ) => () => { if ( ! model ) return; fn(); needsRender = true; };
+	const snap = ( fn ) => () => { if ( ! model ) return; fn(); needsRender = true; scheduleGenerate(); };
 	$( 'snapFront' ).addEventListener( 'click', snap( () => group.quaternion.identity() ) );
 	$( 'snapBack' ).addEventListener( 'click', snap( () => group.quaternion.setFromAxisAngle( AY, Math.PI ) ) );
 	$( 'snapRight' ).addEventListener( 'click', snap( () => group.quaternion.setFromAxisAngle( AY, - Math.PI / 2 ) ) );
@@ -356,7 +360,7 @@ function attachArcball() {
 		needsRender = true;
 
 	} );
-	const stop = () => dragging = false;
+	const stop = () => { if ( dragging ) scheduleGenerate(); dragging = false; };
 	el.addEventListener( 'pointerup', stop );
 	el.addEventListener( 'pointercancel', stop );
 
@@ -391,7 +395,7 @@ async function openModel() {
 }
 
 // load a model into the sidecar by path, show its proxy. Returns true on success.
-async function loadModelFromPath( path ) {
+async function loadModelFromPath( path, project = true ) {
 
 	$( 'viewLoader' ).classList.add( 'on' );
 	outputContainer.innerText = 'Loading…';
@@ -418,8 +422,9 @@ async function loadModelFromPath( path ) {
 		params.hiddenGroups = [];
 		groups = await ( await fetch( `${ API }/groups` ) ).json();
 		renderGroups();
+		if ( project ) scheduleGenerate();
 		$( 'downloadSVG' ).disabled = true;
-		outputContainer.innerText = `Loaded ${ fullTris.toLocaleString() } tris — position, then Generate projection`;
+		outputContainer.innerText = `Loaded ${ fullTris.toLocaleString() } tris`;
 		return true;
 
 	} finally {
@@ -469,7 +474,7 @@ async function loadConfig() {
 
 	}
 
-	if ( ! await loadModelFromPath( config.modelPath ) ) return; // resets group.quaternion to identity
+	if ( ! await loadModelFromPath( config.modelPath, false ) ) return; // resets group.quaternion to identity
 
 	Object.assign( params, config.params || {} );
 	syncUI();

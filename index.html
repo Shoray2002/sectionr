@@ -39,6 +39,17 @@
       width: 300px; padding: 16px; overflow-y: auto;
       border-left: 1px solid #2a2a2a; background: #1b1b1b; font-size: 13px; color: #e5e7eb;
     }
+    #panel { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+    #panelScroll { flex: 1; overflow-y: auto; padding: 16px; }
+    #footer { padding: 12px 16px; border-top: 1px solid #2a2a2a; }
+    #footer button { margin-top: 10px; }
+    #output { color: #9ca3af; font-size: 12px; min-height: 16px; line-height: 1.4; }
+    .slider { margin: 10px 0 0; }
+    .slider input { width: 100%; margin-top: 6px; accent-color: #e5e7eb; }
+    details { margin-top: 10px; }
+    summary { cursor: pointer; font-size: 11px; text-transform: uppercase; color: #6b7280; letter-spacing: .05em; }
+    .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 8px; }
+    .grid2 button { margin-top: 0; }
     .panel h1 { font-size: 15px; margin: 0 0 14px; }
     .panel h2 { font-size: 11px; text-transform: uppercase; color: #6b7280; margin: 20px 0 8px; letter-spacing: .05em; }
     .panel input[type=number], .panel input[type=text] { width: 90px; background: #262626; color: #e5e7eb; border: 1px solid #3a3a3a; border-radius: 4px; padding: 3px 6px; font-size: 12px; }
@@ -76,13 +87,11 @@
     <div id="divider"></div>
     <div id="preview"><div class="tag">projection preview</div><div id="previewLoader" class="loader"></div></div>
     <div id="panel" class="panel">
+      <div id="panelScroll">
       <h1>sectionr</h1>
 
       <button id="open" class="primary">Open model</button>
-      <p class="hint">GLB / GLTF / OBJ / STL · projected at full detail in the sidecar</p>
-
-      <h2>Display</h2>
-      <div class="check"><input id="displayDrawThroughProjection" type="checkbox"><label for="displayDrawThroughProjection">Show hidden edges</label></div>
+      <p class="hint">GLB · GLTF · OBJ · STL</p>
 
       <h2>Orientation</h2>
       <div class="grid3">
@@ -105,55 +114,53 @@
         <option value="plotter" selected>Plotter</option>
         <option value="detailed">Detailed</option>
       </select></div>
-      <p class="hint">Plotter keeps major creases and complete visible outlines.</p>
-      <div class="check"><input id="includeIntersectionEdges" type="checkbox"><label for="includeIntersectionEdges">Include intersection edges</label></div>
-      <div class="check"><input id="smoothCurves" type="checkbox" checked><label for="smoothCurves">Smooth curves</label></div>
-      <div style="margin:10px 0 0">
+      <div class="slider">
         <label for="angleThreshold">Edge angle: <span id="angleVal">50</span>°</label>
-        <input id="angleThreshold" type="range" min="1" max="90" value="50" style="width:100%;margin-top:6px;accent-color:#e5e7eb">
+        <input id="angleThreshold" type="range" min="1" max="90" value="50">
       </div>
-      <p class="hint">Used by Detailed mode. Higher = fewer edges on dense surfaces.</p>
-      <div style="margin:10px 0 0">
+      <div class="check"><input id="includeIntersectionEdges" type="checkbox"><label for="includeIntersectionEdges">Include intersection edges</label></div>
+      <div class="slider">
         <label for="smooth">Surface smoothing: <span id="smoothVal">0</span></label>
-        <input id="smooth" type="range" min="0" max="15" step="1" value="0" style="width:100%;margin-top:6px;accent-color:#e5e7eb">
+        <input id="smooth" type="range" min="0" max="15" step="1" value="0">
       </div>
-      <p class="hint">Flattens tessellation facets so a low edge angle stays clean; corners and creases sharper than the edge angle (max 30°) stay sharp. Re-generate to apply.</p>
-      <button id="reset">Reset orientation</button>
-      <button id="regenerate" class="primary">Generate projection</button>
+      <p class="hint">Flattens facets; creases sharper than the edge angle stay sharp.</p>
+      <details>
+        <summary>Performance</summary>
+        <div class="check"><input id="visibilityCullMeshes" type="checkbox"><label for="visibilityCullMeshes">Cull hidden faces</label></div>
+        <div class="check"><input id="decimate" type="checkbox"><label for="decimate">Decimate before projecting</label></div>
+        <div class="slider">
+          <label for="simplifyBudget">Triangle budget: <span id="budgetVal">200k</span></label>
+          <input id="simplifyBudget" type="range" min="10000" max="2000000" step="10000" value="200000">
+        </div>
+      </details>
+      <div class="check"><input id="autoGenerate" type="checkbox" checked><label for="autoGenerate">Auto-generate after changes</label></div>
+      <button id="regenerate">Generate projection</button>
 
       <div id="parts" style="display:none">
         <h2>Parts</h2>
         <div class="row" style="margin-top:0"><input id="partsFilter" type="text" placeholder="Filter parts" style="flex:1;margin-right:6px"><button id="partsAll" type="button">All</button><button id="partsNone" type="button">None</button></div>
         <div id="groups" style="max-height:220px;overflow-y:auto"></div>
-        <p class="hint">Untick parts to leave them out of the drawing. Applies instantly; the projection then refreshes in the background to reveal what the part was covering. Saved with the config.</p>
+        <p class="hint">Unticked parts leave the drawing at once; a background re-projection then reveals what they covered.</p>
       </div>
-
-      <h2>Performance</h2>
-      <div class="check"><input id="visibilityCullMeshes" type="checkbox"><label for="visibilityCullMeshes">Cull hidden faces</label></div>
-      <div class="check"><input id="decimate" type="checkbox"><label for="decimate">Decimate before projecting</label></div>
-      <div style="margin:10px 0 0">
-        <label for="simplifyBudget">Triangle budget: <span id="budgetVal">200k</span></label>
-        <input id="simplifyBudget" type="range" min="10000" max="2000000" step="10000" value="200000" style="width:100%;margin-top:6px;accent-color:#e5e7eb">
-      </div>
-      <p class="hint">Fewer triangles = faster projection, fewer lines.</p>
 
       <h2>Stroke</h2>
+      <div class="slider">
+        <label for="strokeWidth">Pen width: <span id="widthVal">0.30</span> mm</label>
+        <input id="strokeWidth" type="range" min="0.05" max="2" step="0.05" value="0.3">
+      </div>
+      <div class="slider">
+        <label for="minLineFrac">Min line length: <span id="minLineVal">0.1</span>%</label>
+        <input id="minLineFrac" type="range" min="0" max="2" step="0.1" value="0.1">
+      </div>
+      <div class="check"><input id="smoothCurves" type="checkbox" checked><label for="smoothCurves">Smooth curves</label></div>
+      <div class="slider">
+        <label for="simplifyFrac">Curve tolerance: <span id="simplifyVal">0.06</span>%</label>
+        <input id="simplifyFrac" type="range" min="0" max="0.5" step="0.01" value="0.06">
+      </div>
+      <div class="check"><input id="displayDrawThroughProjection" type="checkbox"><label for="displayDrawThroughProjection">Show hidden edges</label></div>
       <div class="row"><label for="visibleColor">Visible edges</label><input id="visibleColor" type="color" value="#ffffff"></div>
       <div class="row"><label for="hiddenColor">Hidden edges</label><input id="hiddenColor" type="color" value="#999999"></div>
-      <div style="margin:10px 0 0">
-        <label for="strokeWidth">Pen width: <span id="widthVal">0.30</span> mm</label>
-        <input id="strokeWidth" type="range" min="0.05" max="2" step="0.05" value="0.3" style="width:100%;margin-top:6px;accent-color:#e5e7eb">
-      </div>
-      <div style="margin:10px 0 0">
-        <label for="minLineFrac">Min line length: <span id="minLineVal">0.1</span>%</label>
-        <input id="minLineFrac" type="range" min="0" max="2" step="0.1" value="0.1" style="width:100%;margin-top:6px;accent-color:#e5e7eb">
-      </div>
-      <div style="margin:10px 0 0">
-        <label for="simplifyFrac">Curve tolerance: <span id="simplifyVal">0.06</span>%</label>
-        <input id="simplifyFrac" type="range" min="0" max="0.5" step="0.01" value="0.06" style="width:100%;margin-top:6px;accent-color:#e5e7eb">
-      </div>
-      <p class="hint">Fits smooth curves while preserving sharp corners. Default tolerance: 0.18 mm at 300 mm. Changes update the preview immediately.</p>
-      <div class="row" style="margin-top:12px"><label for="previewBg">Preview background</label>
+      <div class="row"><label for="previewBg">Preview background</label>
         <select id="previewBg">
           <option value="#141414">Matte black</option>
           <option value="#f5f5f5">Paper white</option>
@@ -161,16 +168,14 @@
         </select>
       </div>
 
-      <h2>Export</h2>
-      <button id="downloadSVG" disabled>Download SVG</button>
-      <p class="hint">Longest side scaled to 300&nbsp;mm. Repeated strokes removed and pen travel shortened. Curves and distinct details preserved; no fills. Hidden edges export when shown.</p>
-
       <h2>Config</h2>
-      <button id="saveConfig">Save config</button>
-      <button id="loadConfig">Load config</button>
-      <p class="hint">Stores model, orientation &amp; all dials to reproduce this exact SVG later.</p>
-
-      <div id="output"></div>
+      <div class="grid2"><button id="saveConfig">Save</button><button id="loadConfig">Load</button></div>
+      <p class="hint">Model, orientation and every dial, for the same SVG later.</p>
+      </div>
+      <div id="footer">
+        <div id="output"></div>
+        <button id="downloadSVG" class="primary" disabled>Download SVG</button>
+      </div>
     </div>
   </div>
   <div id="assets">
