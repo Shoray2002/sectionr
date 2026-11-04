@@ -139,7 +139,11 @@ async function buildProxy(obj) {
 // low-pass over the surface: high-frequency tessellation facets flatten toward
 // coplanar (so they fall below the edge-angle threshold) while coherent feature
 // ridges survive. λ>0 then μ<0 each pass cancels Laplacian shrinkage.
-function taubinSmooth(geo, iters, lambda = 0.5, mu = -0.53) {
+//
+// Feature-preserving: vertices on creases sharper than creaseDeg and on open
+// boundaries stay put, so facets flatten but real corners (mirror segments,
+// chamfers, panel edges) are never rounded into curves.
+function taubinSmooth(geo, iters, creaseDeg = 30, lambda = 0.5, mu = -0.53) {
   const px = geo.attributes.position.array;
   const idx = geo.index.array;
   const n = px.length / 3;
@@ -149,11 +153,12 @@ function taubinSmooth(geo, iters, lambda = 0.5, mu = -0.53) {
     const a = idx[i], b = idx[i + 1], c = idx[i + 2];
     nbr[a].push(b, c); nbr[b].push(a, c); nbr[c].push(a, b);
   }
+  const locked = lockedVertices(px, idx, n, creaseDeg);
   const tmp = new Float32Array(px.length);
   const step = (f) => {
     for (let v = 0; v < n; v++) {
       const ns = nbr[v], k = ns.length;
-      if (!k) { tmp[v * 3] = px[v * 3]; tmp[v * 3 + 1] = px[v * 3 + 1]; tmp[v * 3 + 2] = px[v * 3 + 2]; continue; }
+      if (!k || locked[v]) { tmp[v * 3] = px[v * 3]; tmp[v * 3 + 1] = px[v * 3 + 1]; tmp[v * 3 + 2] = px[v * 3 + 2]; continue; }
       let sx = 0, sy = 0, sz = 0;
       for (let j = 0; j < k; j++) { const w = ns[j] * 3; sx += px[w]; sy += px[w + 1]; sz += px[w + 2]; }
       tmp[v * 3] = px[v * 3] + f * (sx / k - px[v * 3]);
@@ -166,15 +171,44 @@ function taubinSmooth(geo, iters, lambda = 0.5, mu = -0.53) {
   geo.attributes.position.needsUpdate = true;
 }
 
+// vertices on edges whose faces meet at >= creaseDeg, on open boundaries, or on
+// non-manifold edges. Welded index assumed (mergeVertices), so edges are shared.
+function lockedVertices(px, idx, n, creaseDeg) {
+  const locked = new Uint8Array(n);
+  const faceN = new Float32Array(idx.length);
+  for (let i = 0; i < idx.length; i += 3) {
+    const a = idx[i] * 3, b = idx[i + 1] * 3, c = idx[i + 2] * 3;
+    const ux = px[b] - px[a], uy = px[b + 1] - px[a + 1], uz = px[b + 2] - px[a + 2];
+    const vx = px[c] - px[a], vy = px[c + 1] - px[a + 1], vz = px[c + 2] - px[a + 2];
+    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const len = Math.hypot(nx, ny, nz) || 1;
+    faceN[i] = nx / len; faceN[i + 1] = ny / len; faceN[i + 2] = nz / len;
+  }
+  const cosCrease = Math.cos(creaseDeg * Math.PI / 180);
+  const edgeFace = new Map(); // a*n+b (a<b) -> first face, -1 once paired
+  for (let i = 0; i < idx.length; i += 3) for (let e = 0; e < 3; e++) {
+    const a = idx[i + e], b = idx[i + (e + 1) % 3];
+    const key = a < b ? a * n + b : b * n + a;
+    const prev = edgeFace.get(key);
+    if (prev === undefined) { edgeFace.set(key, i); continue; }
+    if (prev === -1) { locked[a] = locked[b] = 1; continue; }
+    const dot = faceN[prev] * faceN[i] + faceN[prev + 1] * faceN[i + 1] + faceN[prev + 2] * faceN[i + 2];
+    if (dot < cosCrease) locked[a] = locked[b] = 1;
+    edgeFace.set(key, -1);
+  }
+  for (const [key, f] of edgeFace) if (f !== -1) locked[Math.floor(key / n)] = locked[key % n] = 1;
+  return locked;
+}
+
 // build the projection input (welded, optionally decimated then smoothed) wrapped
 // in a centered pivot. fullRes is forced to identity first so the merge isn't
 // baked with a prior orientation; the caller sets the pivot's quaternion after.
-async function buildProjInput(budget, smooth) {
+async function buildProjInput(budget, smooth, crease) {
   fullRes.quaternion.identity();
   fullRes.updateMatrixWorld(true);
   let geo = mergeVertices(mergedPositions(fullRes));
   if (budget > 0) geo = await decimate(geo, budget);
-  if (smooth > 0) taubinSmooth(geo, smooth);
+  if (smooth > 0) taubinSmooth(geo, smooth, crease);
   const pivot = new THREE.Group();
   pivot.add(new THREE.Mesh(geo, new THREE.MeshStandardMaterial()));
   return pivot;
@@ -194,11 +228,15 @@ async function project(quat, { projectionStyle = "detailed", angleThreshold = 50
   // an expensive weld of the full mesh). Otherwise build & cache a processed copy.
   const budget = simplifyBudget > 0 ? simplifyBudget : 0;
   smooth = smooth | 0;
+  const settings = projectionSettings(projectionStyle, angleThreshold, includeIntersectionEdges);
+  // smoothing never erases a crease the projection would draw; cap at 30° so
+  // styles with a high edge angle still keep ordinary corners
+  const crease = Math.min(settings.angleThreshold, 30);
   let target = fullRes;
   if (budget > 0 || smooth > 0) {
-    if (!projCache || projCache.budget !== budget || projCache.smooth !== smooth || projCache.hiddenKey !== hiddenKey) {
+    if (!projCache || projCache.budget !== budget || projCache.smooth !== smooth || projCache.crease !== crease || projCache.hiddenKey !== hiddenKey) {
       disposeObject(projCache?.pivot);
-      projCache = { budget, smooth, hiddenKey, pivot: await buildProjInput(budget, smooth) };
+      projCache = { budget, smooth, crease, hiddenKey, pivot: await buildProjInput(budget, smooth, crease) };
     }
     target = projCache.pivot;
   }
@@ -208,7 +246,6 @@ async function project(quat, { projectionStyle = "detailed", angleThreshold = 50
   target.updateMatrixWorld(true);
 
   const gen = new ProjectionGenerator(renderer);
-  const settings = projectionSettings(projectionStyle, angleThreshold, includeIntersectionEdges);
   gen.includeIntersectionEdges = settings.includeIntersectionEdges;
   gen.angleThreshold = settings.angleThreshold;
   gen.batchSize = 1_000_000; // fewer GPU jobs/readbacks than the 100k default

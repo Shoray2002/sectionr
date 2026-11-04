@@ -117,7 +117,7 @@
         <label for="smooth">Surface smoothing: <span id="smoothVal">0</span></label>
         <input id="smooth" type="range" min="0" max="15" step="1" value="0" style="width:100%;margin-top:6px;accent-color:#e5e7eb">
       </div>
-      <p class="hint">Removes tessellation noise so a low edge angle stays clean. Re-generate to apply.</p>
+      <p class="hint">Flattens tessellation facets so a low edge angle stays clean; corners and creases sharper than the edge angle (max 30°) stay sharp. Re-generate to apply.</p>
       <button id="reset">Reset orientation</button>
       <button id="regenerate" class="primary">Generate projection</button>
 
@@ -138,7 +138,7 @@
       <p class="hint">Fewer triangles = faster projection, fewer lines.</p>
 
       <h2>Stroke</h2>
-      <div class="row"><label for="visibleColor">Visible edges</label><input id="visibleColor" type="color" value="#111111"></div>
+      <div class="row"><label for="visibleColor">Visible edges</label><input id="visibleColor" type="color" value="#ffffff"></div>
       <div class="row"><label for="hiddenColor">Hidden edges</label><input id="hiddenColor" type="color" value="#999999"></div>
       <div style="margin:10px 0 0">
         <label for="strokeWidth">Pen width: <span id="widthVal">0.30</span> mm</label>
@@ -155,8 +155,8 @@
       <p class="hint">Fits smooth curves while preserving sharp corners. Default tolerance: 0.18 mm at 300 mm. Changes update the preview immediately.</p>
       <div class="row" style="margin-top:12px"><label for="previewBg">Preview background</label>
         <select id="previewBg">
-          <option value="#f5f5f5">Paper white</option>
           <option value="#141414">Matte black</option>
+          <option value="#f5f5f5">Paper white</option>
           <option value="#15396b">Blueprint blue</option>
         </select>
       </div>

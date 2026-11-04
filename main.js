@@ -47,10 +47,10 @@ const params = {
 	visibilityCullMeshes: false,
 	decimate: false,
 	simplifyBudget: 200000,
-	visibleColor: '#111111',
+	visibleColor: '#ffffff',
 	hiddenColor: '#999999',
 	strokeWidth: 0.3, // pen width in mm
-	previewBg: '#f5f5f5',
+	previewBg: '#141414',
 	minLineFrac: 0.1,   // drop strokes shorter than this % of the print's longest side
 	simplifyFrac: 0.06, // curve tolerance as % of longest side (0.18mm at 300mm)
 	smooth: 0,          // Taubin smoothing passes in the sidecar (re-project to apply)
