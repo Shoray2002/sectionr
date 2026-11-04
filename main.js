@@ -520,7 +520,7 @@ async function generate() {
 	} finally {
 
 		btn.disabled = false;
-		$( 'previewLoader' ).classList.remove( 'on' );
+		if ( ! cleanupBusy ) $( 'previewLoader' ).classList.remove( 'on' ); // a newer cleanup may still own the spinner
 
 	}
 
@@ -632,15 +632,17 @@ function updateLineWidth() {
 
 // --- stroke cleanup runs in Web Workers: visible and hidden ink in parallel,
 // the UI stays live, and a newer request terminates a stale one. ---
-let cleanupWorkers = [], cleanupSeq = 0, rebuildTimer;
+let cleanupWorkers = [], cleanupSeq = 0, rebuildTimer, cleanupBusy = false;
 
 function cleanInWorker( raw, opts, onStage ) {
 
 	const worker = new Worker( new URL( './linework.worker.js', import.meta.url ), { type: 'module' } );
-	cleanupWorkers.push( worker );
 	return new Promise( ( resolve, reject ) => {
 
-		worker.onmessage = ( { data } ) => data.stage ? onStage( data.stage ) : resolve( data );
+		// terminate() never settles a pending promise, so a superseded run must
+		// be rejected explicitly or whoever awaits it (generate) hangs forever.
+		cleanupWorkers.push( { worker, cancel: () => reject( new Error( 'superseded' ) ) } );
+		worker.onmessage = ( { data } ) => { if ( data.stage ) onStage( data.stage ); else { worker.terminate(); resolve( data ); } };
 		worker.onerror = e => reject( e.error || new Error( e.message ) );
 		worker.postMessage( { raw, ...opts }, [ raw.buffer ] );
 
@@ -661,8 +663,9 @@ async function rebuildLines( fitPreview = true ) {
 
 	if ( ! rawVis ) return;
 	const seq = ++ cleanupSeq;
-	for ( const w of cleanupWorkers ) w.terminate();
+	for ( const { worker, cancel } of cleanupWorkers ) { worker.terminate(); cancel(); }
 	cleanupWorkers = [];
+	cleanupBusy = true;
 	// copy (the buffers are transferred) without hidden parts' ranges
 	const hidden = new Set( params.hiddenGroups );
 	const pick = ( arr, key ) => {
@@ -715,7 +718,7 @@ async function rebuildLines( fitPreview = true ) {
 
 	} finally {
 
-		if ( seq === cleanupSeq ) $( 'previewLoader' ).classList.remove( 'on' );
+		if ( seq === cleanupSeq ) { cleanupBusy = false; $( 'previewLoader' ).classList.remove( 'on' ); }
 
 	}
 	setFatLines( projection, visPolys );
