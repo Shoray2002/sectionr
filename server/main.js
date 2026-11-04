@@ -8,8 +8,10 @@
 //   GET  /health          -> "ok"
 //   POST /load   {path}    -> loads full-res model from disk, keeps it in RAM,
 //                             returns a decimated display proxy (binary geometry)
-//   POST /project {quaternion:[x,y,z,w], angleThreshold, includeIntersectionEdges}
-//                          -> applies orientation, projects, returns line segments (binary)
+//   GET  /groups          -> [{name, tris}] mesh groups of the loaded model (OBJ g/o, glTF nodes)
+//   POST /project {quaternion:[x,y,z,w], angleThreshold, includeIntersectionEdges, hiddenGroups:[name]}
+//                          -> applies orientation, projects, returns line segments (binary),
+//                             with per-part ranges so the frontend can hide parts without re-projecting
 //   GET  /gfont?family=X   -> full TTF bytes for a Google Font (the webview can't:
 //                             browsers get subsetted woff2, which opentype.js can't parse)
 //   POST /overpass (body = Overpass QL) -> OSM JSON, tried against public
@@ -101,7 +103,7 @@ function mergedPositions(obj) {
   obj.updateMatrixWorld(true);
   const list = [];
   obj.traverse((o) => {
-    if (!o.isMesh) return;
+    if (!o.isMesh || !o.visible) return;
     const g = (o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone());
     g.applyMatrix4(o.matrixWorld);
     const pg = new THREE.BufferGeometry();
@@ -180,8 +182,13 @@ async function buildProjInput(budget, smooth) {
 
 // --- projection ------------------------------------------------------------
 
-async function project(quat, { projectionStyle = "detailed", angleThreshold = 50, includeIntersectionEdges = false, visibilityCull = false, simplifyBudget = 0, smooth = 0 } = {}) {
+async function project(quat, { projectionStyle = "detailed", angleThreshold = 50, includeIntersectionEdges = false, visibilityCull = false, simplifyBudget = 0, smooth = 0, hiddenGroups = [] } = {}) {
   if (!fullRes) throw new Error("no model loaded");
+
+  // hidden groups stay loaded but invisible: the generator, culler and merge all skip them
+  const hidden = new Set(hiddenGroups);
+  fullRes.traverse((o) => { if (o.isMesh) o.visible = !hidden.has(o.name); });
+  const hiddenKey = [...hidden].sort().join("\n");
 
   // pick projection input. budget=0 & smooth=0 -> project fullRes directly (avoids
   // an expensive weld of the full mesh). Otherwise build & cache a processed copy.
@@ -189,9 +196,9 @@ async function project(quat, { projectionStyle = "detailed", angleThreshold = 50
   smooth = smooth | 0;
   let target = fullRes;
   if (budget > 0 || smooth > 0) {
-    if (!projCache || projCache.budget !== budget || projCache.smooth !== smooth) {
+    if (!projCache || projCache.budget !== budget || projCache.smooth !== smooth || projCache.hiddenKey !== hiddenKey) {
       disposeObject(projCache?.pivot);
-      projCache = { budget, smooth, pivot: await buildProjInput(budget, smooth) };
+      projCache = { budget, smooth, hiddenKey, pivot: await buildProjInput(budget, smooth) };
     }
     target = projCache.pivot;
   }
@@ -219,15 +226,22 @@ async function project(quat, { projectionStyle = "detailed", angleThreshold = 50
     onProgress: () => {},
     getEdges: (scene, generator) => parallelEdges.getEdges(scene, generator),
   });
+  // per-mesh float ranges into the default-order line geometry (2 vertices x 3 floats per segment)
+  const parts = [];
+  for (const mesh of result.visibleEdges.meshToSegments.keys()) {
+    const v = result.visibleEdges.getRangeForMesh(mesh), h = result.hiddenEdges.getRangeForMesh(mesh);
+    parts.push({ name: mesh.name, vis: [v.start * 3, v.count * 3], hid: [h.start * 3, h.count * 3] });
+  }
   return {
     vis: result.visibleEdges.getLineGeometry().attributes.position.array,
     hid: result.hiddenEdges.getLineGeometry().attributes.position.array,
+    parts,
   };
 }
 
 // --- binary wire format ----------------------------------------------------
 // proxy:   [u32 vertCount][u32 indexCount][f32 positions...][u32 index...]
-// project: [u32 visFloats][u32 hidFloats][f32 vis...][f32 hid...]
+// project: [u32 jsonBytes][json parts, padded to 4][u32 visFloats][u32 hidFloats][f32 vis...][f32 hid...]
 
 function packProxy(geo) {
   const pos = geo.attributes.position.array;
@@ -239,11 +253,15 @@ function packProxy(geo) {
   return out;
 }
 
-function packProject(vis, hid) {
-  const out = new Uint8Array(8 + vis.byteLength + hid.byteLength);
-  new Uint32Array(out.buffer, 0, 2).set([vis.length, hid.length]);
-  new Uint8Array(out.buffer, 8, vis.byteLength).set(new Uint8Array(vis.buffer, vis.byteOffset, vis.byteLength));
-  new Uint8Array(out.buffer, 8 + vis.byteLength, hid.byteLength).set(new Uint8Array(hid.buffer, hid.byteOffset, hid.byteLength));
+function packProject(vis, hid, parts) {
+  const json = new TextEncoder().encode(JSON.stringify(parts));
+  const head = 4 + ((json.length + 3) & ~3);
+  const out = new Uint8Array(head + 8 + vis.byteLength + hid.byteLength);
+  new Uint32Array(out.buffer, 0, 1)[0] = json.length;
+  out.set(json, 4);
+  new Uint32Array(out.buffer, head, 2).set([vis.length, hid.length]);
+  out.set(new Uint8Array(vis.buffer, vis.byteOffset, vis.byteLength), head + 8);
+  out.set(new Uint8Array(hid.buffer, hid.byteOffset, hid.byteLength), head + 8 + vis.byteLength);
   return out;
 }
 
@@ -361,12 +379,19 @@ Deno.serve({ port, hostname: "127.0.0.1", onListen: () => log(`sectionr sidecar 
       return new Response(packProxy(proxy), { headers: { ...CORS, "Content-Type": "application/octet-stream", "X-Full-Tris": String(tris) } });
     }
 
+    if (pathname === "/groups" && req.method === "GET") {
+      const tris = new Map();
+      fullRes?.traverse((o) => { if (o.isMesh) tris.set(o.name, (tris.get(o.name) ?? 0) + triangleCount(o)); });
+      const groups = [...tris].map(([name, tris]) => ({ name, tris })).sort((a, b) => b.tris - a.tris);
+      return new Response(JSON.stringify(groups), { headers: { ...CORS, "Content-Type": "application/json" } });
+    }
+
     if (pathname === "/project" && req.method === "POST") {
       const body = await req.json();
       const t0 = performance.now();
-      const { vis, hid } = await project(body.quaternion ?? [0, 0, 0, 1], body);
+      const { vis, hid, parts } = await project(body.quaternion ?? [0, 0, 0, 1], body);
       log(`projected — ${vis.length / 6 | 0} vis + ${hid.length / 6 | 0} hidden segs (${(performance.now() - t0).toFixed(0)}ms)`);
-      return new Response(packProject(vis, hid), { headers: { ...CORS, "Content-Type": "application/octet-stream" } });
+      return new Response(packProject(vis, hid, parts), { headers: { ...CORS, "Content-Type": "application/octet-stream" } });
     }
 
     return new Response("not found", { status: 404, headers: CORS });

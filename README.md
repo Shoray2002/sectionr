@@ -67,3 +67,19 @@ deno run -A server/parallel-edges.test.js
 
 See [SVG-CLEANUP.md](SVG-CLEANUP.md) for the export cleanup pass and the command
 to clean existing Sectionr SVGs.
+
+## Performance notes
+
+The sidecar projects on the GPU (WebGPU) with edge extraction spread over worker
+threads, and returns every segment tagged by model part. The app cleans strokes
+(stitch, simplify, fit, dedupe, order) in Web Workers, visible and hidden ink in
+parallel, so sliders and part toggles never block the UI; a newer request
+terminates a stale one, and hidden ink is only cleaned while it is shown. On a
+790k-triangle voxel model (1.1M visible segments) the visible cleanup takes
+about 0.7 s and the hidden one about 1.8 s, down from 4.5 s and 27 s on the main
+thread. Part toggles re-filter the cached projection instantly and re-project in
+the background to reveal what the hidden part was covering.
+
+In a plain browser (`npm run dev`) the native dialogs are unavailable; the dev
+build exposes `window.sectionr` (`loadModelFromPath`, `generate`, `params`,
+`rebuildLines`) to drive the section tab from the console.

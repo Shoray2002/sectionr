@@ -121,6 +121,13 @@
       <button id="reset">Reset orientation</button>
       <button id="regenerate" class="primary">Generate projection</button>
 
+      <div id="parts" style="display:none">
+        <h2>Parts</h2>
+        <div class="row" style="margin-top:0"><input id="partsFilter" type="text" placeholder="Filter parts" style="flex:1;margin-right:6px"><button id="partsAll" type="button">All</button><button id="partsNone" type="button">None</button></div>
+        <div id="groups" style="max-height:220px;overflow-y:auto"></div>
+        <p class="hint">Untick parts to leave them out of the drawing. Applies instantly; the projection then refreshes in the background to reveal what the part was covering. Saved with the config.</p>
+      </div>
+
       <h2>Performance</h2>
       <div class="check"><input id="visibilityCullMeshes" type="checkbox"><label for="visibilityCullMeshes">Cull hidden faces</label></div>
       <div class="check"><input id="decimate" type="checkbox"><label for="decimate">Decimate before projecting</label></div>

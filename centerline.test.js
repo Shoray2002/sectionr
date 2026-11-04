@@ -1,6 +1,6 @@
 // node centerline.test.js — pure skeleton parts (canvas rasterising is browser-only)
 import assert from 'node:assert';
-import { skeletonize } from './centerline.js';
+import { skeletonize, outline } from './centerline.js';
 
 const bitmap = ( w, h, on ) => {
 
@@ -52,3 +52,10 @@ const bitmap = ( w, h, on ) => {
 }
 
 console.log( 'ok' );
+
+// Glyph paths are serialised from the command list, not opentype's toPathData()
+// optimiser, which emits NaN coordinates mid-glyph on some fonts (Orbitron).
+const stubGlyph = ( adv, commands ) => ( { advanceWidth: adv, getPath: ( x, y ) => ( { commands: commands.map( c => ( { ...c, x: c.x + x, y: c.y + y, x1: c.x1 === undefined ? undefined : c.x1 + x, y1: c.y1 === undefined ? undefined : c.y1 + y } ) ) } ) } );
+const stubFont = { unitsPerEm: 1000, getKerningValue: () => 0, charToGlyph: () => stubGlyph( 500, [ { type: 'M', x: 0, y: 0 }, { type: 'Q', x1: 1, y1: 2, x: 3, y: 4 }, { type: 'Z' } ] ) };
+assert.equal( outline( stubFont, 'ab', 10, 100, 200 ), 'M100 200Q101 202 103 204ZM105 200Q106 202 108 204Z' );
+assert( ! outline( stubFont, 'abc', 10, 0, 0 ).includes( 'NaN' ) );

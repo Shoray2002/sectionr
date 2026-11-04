@@ -8,6 +8,14 @@ import { thin } from './mapsvg.js';
 
 const f = ( n ) => + n.toFixed( 3 );
 
+// opentype's toPathData() optimiser emits NaN x-coordinates mid-glyph on some
+// fonts (Orbitron), which silently truncates the string: serialise ourselves.
+const pathData = ( path ) => path.commands.map( c =>
+	c.type === 'Z' ? 'Z'
+		: c.type === 'Q' ? `Q${ f( c.x1 ) } ${ f( c.y1 ) } ${ f( c.x ) } ${ f( c.y ) }`
+			: c.type === 'C' ? `C${ f( c.x1 ) } ${ f( c.y1 ) } ${ f( c.x2 ) } ${ f( c.y2 ) } ${ f( c.x ) } ${ f( c.y ) }`
+				: `${ c.type }${ f( c.x ) } ${ f( c.y ) }` ).join( '' );
+
 // glyph-by-glyph with kerning, bypassing opentype's GSUB feature pipeline
 // (font.getPath crashes on some fonts' ccmp tables, e.g. Space Mono)
 export function outline( font, text, fs, x, y ) {
@@ -18,7 +26,7 @@ export function outline( font, text, fs, x, y ) {
 
 		const g = font.charToGlyph( ch );
 		if ( prev ) x += font.getKerningValue( prev, g ) * scale;
-		d += g.getPath( x, y, fs ).toPathData( 3 );
+		d += pathData( g.getPath( x, y, fs ) );
 		x += g.advanceWidth * scale;
 		prev = g;
 

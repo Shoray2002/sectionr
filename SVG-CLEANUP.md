@@ -3,7 +3,9 @@
 Sectionr now cleans the fitted strokes before both preview and SVG export:
 
 - Remove duplicate cubics (including reversed copies) and collinear retraces,
-  including partially overlapping straight strokes.
+  including partially overlapping straight strokes. Straight strokes are grouped
+  by the line they lie on and their intervals unioned, so abutting collinear
+  pieces also become one stroke.
 - Join shared endpoints to reduce pen lifts.
 - Order strokes by their nearest endpoint, reversing paths when useful. Large
   drawings use a spatial index rather than falling back to page-coordinate order.

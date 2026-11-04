@@ -5,80 +5,62 @@ import fitCurve from 'fit-curve';
 
 // Subtract only collinear retraces, including partial overlaps. Nearby parallel
 // details and crossings are not duplicates; never thin them by the pen width.
+// Segments are bucketed by the line they lie on (direction + offset), then the
+// 1D intervals on each line are unioned: O(n log n) instead of a grid walk.
 export function removeOverlappingSegments( arr, epsilon ) {
 
 	if ( ! arr.length ) return [];
-	const segments = [];
-	let minX = Infinity, minY = Infinity, maxX = - Infinity, maxY = - Infinity;
+	const ANGLE = 4e-6, N = Math.ceil( Math.PI / ANGLE ) + 1, dq = epsilon || 1e-12;
+	const buckets = new Map(), lines = [];
 	for ( let i = 0; i < arr.length; i += 6 ) {
 
-		const a = [ arr[ i ], arr[ i + 2 ] ], b = [ arr[ i + 3 ], arr[ i + 5 ] ];
-		const length = Math.hypot( b[ 0 ] - a[ 0 ], b[ 1 ] - a[ 1 ] );
+		let p = [ arr[ i ], arr[ i + 2 ] ], q = [ arr[ i + 3 ], arr[ i + 5 ] ];
+		let ux = q[ 0 ] - p[ 0 ], uy = q[ 1 ] - p[ 1 ];
+		const length = Math.hypot( ux, uy );
 		if ( ! length ) continue;
-		segments.push( { a, b, length } );
-		minX = Math.min( minX, a[ 0 ], b[ 0 ] ); minY = Math.min( minY, a[ 1 ], b[ 1 ] );
-		maxX = Math.max( maxX, a[ 0 ], b[ 0 ] ); maxY = Math.max( maxY, a[ 1 ], b[ 1 ] );
+		ux /= length; uy /= length;
+		// canonical direction so a retrace drawn backwards lands in the same bucket
+		if ( uy < 0 || uy === 0 && ux < 0 ) { ux = - ux; uy = - uy; [ p, q ] = [ q, p ]; }
+		const qa = Math.round( Math.atan2( uy, ux ) / ANGLE ), qd = Math.round( ( ux * p[ 1 ] - uy * p[ 0 ] ) / dq );
+		let line = null;
+		for ( let da = - 1; da <= 1 && ! line; da ++ ) for ( let dd = - 1; dd <= 1 && ! line; dd ++ ) {
 
-	}
-	const cell = Math.max( Math.max( maxX - minX, maxY - minY ) / 128, epsilon * 4 );
-	const grid = new Map(), kept = [], out = [];
-	const cells = ( a, b ) => {
+			for ( const l of buckets.get( ( qa + da + N ) % N + N * ( qd + dd ) ) || [] ) {
 
-		const keys = new Set();
-		const steps = Math.ceil( Math.max( Math.abs( b[ 0 ] - a[ 0 ] ), Math.abs( b[ 1 ] - a[ 1 ] ) ) / cell );
-		for ( let i = 0; i <= steps; i ++ ) {
-
-			const t = steps ? i / steps : 0;
-			const x = Math.floor( ( a[ 0 ] + t * ( b[ 0 ] - a[ 0 ] ) - minX ) / cell );
-			const y = Math.floor( ( a[ 1 ] + t * ( b[ 1 ] - a[ 1 ] ) - minY ) / cell );
-			for ( let dx = - 1; dx <= 1; dx ++ ) for ( let dy = - 1; dy <= 1; dy ++ ) keys.add( `${ x + dx },${ y + dy }` );
-
-		}
-		return keys;
-
-	};
-	// Retain the longest source strokes, avoiding fragmentation by tiny retraces.
-	for ( const { a, b, length } of segments.sort( ( a, b ) => b.length - a.length ) ) {
-
-		const ux = ( b[ 0 ] - a[ 0 ] ) / length, uy = ( b[ 1 ] - a[ 1 ] ) / length;
-		const candidates = new Set();
-		for ( const key of cells( a, b ) ) for ( const i of grid.get( key ) || [] ) candidates.add( i );
-		let intervals = [ [ 0, length ] ];
-		for ( const i of candidates ) {
-
-			const [ c, d ] = kept[ i ];
-			const cross = p => Math.abs( ux * ( p[ 1 ] - a[ 1 ] ) - uy * ( p[ 0 ] - a[ 0 ] ) );
-			if ( cross( c ) > epsilon || cross( d ) > epsilon ) continue;
-			const otherLength = Math.hypot( d[ 0 ] - c[ 0 ], d[ 1 ] - c[ 1 ] );
-			const otherCross = p => Math.abs( ( d[ 0 ] - c[ 0 ] ) * ( p[ 1 ] - c[ 1 ] ) - ( d[ 1 ] - c[ 1 ] ) * ( p[ 0 ] - c[ 0 ] ) ) / otherLength;
-			if ( otherCross( a ) > epsilon || otherCross( b ) > epsilon ) continue;
-			const t0 = ux * ( c[ 0 ] - a[ 0 ] ) + uy * ( c[ 1 ] - a[ 1 ] );
-			const t1 = ux * ( d[ 0 ] - a[ 0 ] ) + uy * ( d[ 1 ] - a[ 1 ] );
-			const lo = Math.min( t0, t1 ), hi = Math.max( t0, t1 );
-			intervals = intervals.flatMap( ( [ start, end ] ) => {
-
-				if ( hi <= start || lo >= end ) return [ [ start, end ] ];
-				const parts = [];
-				if ( lo > start ) parts.push( [ start, lo ] );
-				if ( hi < end ) parts.push( [ hi, end ] );
-				return parts;
-
-			} );
-			if ( ! intervals.length ) break;
-
-		}
-		for ( const [ start, end ] of intervals ) {
-
-			const c = start === 0 ? a : [ a[ 0 ] + ux * start, a[ 1 ] + uy * start ];
-			const d = end === length ? b : [ a[ 0 ] + ux * end, a[ 1 ] + uy * end ];
-			const i = kept.length;
-			kept.push( [ c, d ] ); out.push( c[ 0 ], 0, c[ 1 ], d[ 0 ], 0, d[ 1 ] );
-			for ( const key of cells( c, d ) ) {
-
-				if ( ! grid.has( key ) ) grid.set( key, [] );
-				grid.get( key ).push( i );
+				const cross = r => Math.abs( l.ux * ( r[ 1 ] - l.ay ) - l.uy * ( r[ 0 ] - l.ax ) );
+				if ( cross( p ) <= epsilon && cross( q ) <= epsilon ) { line = l; break; }
 
 			}
+
+		}
+		if ( ! line ) {
+
+			line = { ax: p[ 0 ], ay: p[ 1 ], ux, uy, ivs: [] };
+			const key = qa % N + N * qd;
+			if ( ! buckets.has( key ) ) buckets.set( key, [] );
+			buckets.get( key ).push( line ); lines.push( line );
+
+		}
+		const t = r => line.ux * ( r[ 0 ] - line.ax ) + line.uy * ( r[ 1 ] - line.ay );
+		line.ivs.push( { t0: t( p ), t1: t( q ), p, q } );
+
+	}
+	const out = [];
+	for ( const { ivs } of lines ) {
+
+		if ( ivs.length > 1 ) ivs.sort( ( a, b ) => a.t0 - b.t0 );
+		let cur = ivs[ 0 ];
+		for ( let i = 1; i <= ivs.length; i ++ ) {
+
+			const next = ivs[ i ];
+			if ( next && next.t0 <= cur.t1 + epsilon ) {
+
+				if ( next.t1 > cur.t1 ) cur = { t0: cur.t0, t1: next.t1, p: cur.p, q: next.q };
+				continue;
+
+			}
+			out.push( cur.p[ 0 ], 0, cur.p[ 1 ], cur.q[ 0 ], 0, cur.q[ 1 ] );
+			cur = next;
 
 		}
 
@@ -87,18 +69,29 @@ export function removeOverlappingSegments( arr, epsilon ) {
 
 }
 
+// Numeric grid/edge keys: string keys cost seconds on million-segment models.
+// Key collisions only add candidates; the exact distance test decides.
+const GRID = 2 ** 26;
+
 export function buildPolylines( arr, eps, minLen ) {
 
-	const q = 1 / eps;
+	// Cells are 2*eps wide, so a point's eps-neighbours lie in its own cell and
+	// the three cells toward its nearer edges: four lookups, not nine. Shared
+	// mesh edges repeat endpoints bit-for-bit, so try an exact hit first.
+	const q = 0.5 / eps;
 	const vid = new Map(), vx = [], vz = [];
 	const id = ( x, z ) => {
 
-		const gx = Math.floor( x * q ), gz = Math.floor( z * q );
+		const fx = x * q, fz = z * q, gx = Math.floor( fx ), gz = Math.floor( fz );
+		const own = vid.get( gx * GRID + gz );
+		if ( own ) for ( const i of own ) if ( vx[ i ] === x && vz[ i ] === z ) return i;
+		const sx = fx - gx < 0.5 ? - 1 : 1, sz = fz - gz < 0.5 ? - 1 : 1;
 		let nearest = - 1, distance = eps * eps;
-		// Nearby endpoints can lie on opposite sides of a quantization cell.
-		for ( let dx = - 1; dx <= 1; dx ++ ) for ( let dz = - 1; dz <= 1; dz ++ ) {
+		for ( let cx = gx; cx !== gx + 2 * sx; cx += sx ) for ( let cz = gz; cz !== gz + 2 * sz; cz += sz ) {
 
-			for ( const i of vid.get( `${ gx + dx },${ gz + dz }` ) || [] ) {
+			const list = vid.get( cx * GRID + cz );
+			if ( ! list ) continue;
+			for ( const i of list ) {
 
 				const d = ( vx[ i ] - x ) ** 2 + ( vz[ i ] - z ) ** 2;
 				if ( d <= distance ) { nearest = i; distance = d; }
@@ -107,16 +100,16 @@ export function buildPolylines( arr, eps, minLen ) {
 
 		}
 		if ( nearest !== - 1 ) return nearest;
-		const i = vx.length, key = `${ gx },${ gz }`;
-		if ( ! vid.has( key ) ) vid.set( key, [] );
-		vid.get( key ).push( i ); vx.push( x ); vz.push( z );
+		const i = vx.length;
+		if ( own ) own.push( i ); else vid.set( gx * GRID + gz, [ i ] );
+		vx.push( x ); vz.push( z );
 		return i;
 
 	};
 
 	const adj = [];
 	const seen = new Set();
-	const ek = ( a, b ) => a < b ? a + '_' + b : b + '_' + a;
+	const ek = ( a, b ) => a < b ? a * GRID + b : b * GRID + a;
 	for ( let i = 0; i < arr.length; i += 6 ) {
 
 		const a = id( arr[ i ], arr[ i + 2 ] ), b = id( arr[ i + 3 ], arr[ i + 5 ] );
@@ -373,7 +366,7 @@ export function cleanPlotterCurves( paths, epsilon, gap = 0 ) {
 		let best = - 1, bestD = weld * weld;
 		for ( let dx = - 1; dx <= 1; dx ++ ) for ( let dy = - 1; dy <= 1; dy ++ ) {
 
-			for ( const i of cells.get( `${ gx + dx },${ gy + dy }` ) || [] ) {
+			for ( const i of cells.get( ( gx + dx ) * GRID + gy + dy ) || [] ) {
 
 				const d = ( reps[ i ][ 0 ] - p[ 0 ] ) ** 2 + ( reps[ i ][ 1 ] - p[ 1 ] ) ** 2;
 				if ( d <= bestD ) { best = i; bestD = d; }
@@ -382,7 +375,7 @@ export function cleanPlotterCurves( paths, epsilon, gap = 0 ) {
 
 		}
 		if ( best !== - 1 ) return best;
-		const k = `${ gx },${ gy }`;
+		const k = gx * GRID + gy;
 		if ( ! cells.has( k ) ) cells.set( k, [] );
 		cells.get( k ).push( reps.length ); reps.push( p );
 		return reps.length - 1;

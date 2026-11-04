@@ -27,8 +27,8 @@ import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeome
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { invoke } from '@tauri-apps/api/core';
-import { sortPlotterCurves, plotEstimate, formatDuration } from './plotter.js';
-import { buildPolylines, simplifyPoly, fitPolyline, flattenCurves, curvesPath, cleanPlotterCurves } from './linework.js';
+import { plotEstimate, formatDuration } from './plotter.js';
+import { curvesPath } from './linework.js';
 
 const API = 'http://127.0.0.1:8787';
 
@@ -54,17 +54,22 @@ const params = {
 	minLineFrac: 0.1,   // drop strokes shorter than this % of the print's longest side
 	simplifyFrac: 0.06, // curve tolerance as % of longest side (0.18mm at 300mm)
 	smooth: 0,          // Taubin smoothing passes in the sidecar (re-project to apply)
+	hiddenGroups: [],   // model parts (OBJ groups / glTF nodes) left out of the projection
 };
+let groups = []; // [{ name, tris }] of the loaded model
 
 let needsRender = false, previewNeedsRender = false;
 let renderer, camera, scene, group, model, gizmo, viewSize = 1, modelPath = null;
 let rawVis = null, rawHid = null;          // last raw projected segments from the sidecar
+let rawParts = [];                         // [{ name, vis: [start, floats], hid: [start, floats] }] ranges into rawVis/rawHid
 let visCurves = [], hidCurves = [];
 let visPolys = [], hidPolys = [], printBounds = null, maxDim = 1; // cleaned strokes (XZ)
 let previewRenderer, previewCamera, previewScene, projection, drawThrough;
 let view, preview, outputContainer;
 
 init();
+// dev-only hooks so the section tab can be driven from a plain browser (no Tauri dialogs)
+if ( import.meta.env.DEV ) window.sectionr = { loadModelFromPath, generate, params, group: () => group, rebuildLines };
 
 function init() {
 
@@ -181,7 +186,48 @@ function syncUI() {
 	$( 'simplifyVal' ).textContent = params.simplifyFrac.toFixed( 2 );
 	$( 'previewBg' ).value = params.previewBg;
 	previewRenderer.setClearColor( params.previewBg, 1 );
+	renderGroups();
 	needsRender = previewNeedsRender = true;
+
+}
+
+// re-project shortly after the last part toggle: the cached projection lacks
+// surfaces that hidden parts were covering, and parts left out of it entirely.
+let regenTimer;
+function scheduleGenerate() {
+
+	clearTimeout( regenTimer );
+	regenTimer = setTimeout( () => $( 'regenerate' ).disabled ? scheduleGenerate() : generate(), 600 );
+
+}
+
+// one checkbox per model part; unticked parts are sent as hiddenGroups
+function renderGroups() {
+
+	$( 'parts' ).style.display = groups.length > 1 ? '' : 'none';
+	const filter = $( 'partsFilter' ).value.trim().toLowerCase();
+	$( 'groups' ).replaceChildren( ...groups.filter( g => ! filter || g.name.toLowerCase().includes( filter ) ).map( ( { name, tris } ) => {
+
+		const div = document.createElement( 'div' ), input = document.createElement( 'input' ), label = document.createElement( 'label' );
+		div.className = 'check';
+		input.type = 'checkbox';
+		input.checked = ! params.hiddenGroups.includes( name );
+		input.addEventListener( 'change', () => {
+
+			params.hiddenGroups = params.hiddenGroups.filter( n => n !== name );
+			if ( ! input.checked ) params.hiddenGroups.push( name );
+			scheduleRebuild();     // instant, from the cached projection
+			scheduleGenerate();    // then fill in what the hidden part was covering
+
+		} );
+		label.textContent = `${ name || '(unnamed)' } · ${ fmtBudget( tris ) }`;
+		label.dataset.name = name;
+		label.title = `${ tris.toLocaleString() } triangles`;
+		label.addEventListener( 'click', () => input.click() );
+		div.append( input, label );
+		return div;
+
+	} ) );
 
 }
 
@@ -189,9 +235,9 @@ function bindUI() {
 
 	const bindCheck = ( id, onChange ) => $( id ).addEventListener( 'change', () => { params[ id ] = $( id ).checked; if ( onChange ) onChange(); } );
 
-	bindCheck( 'displayDrawThroughProjection', () => previewNeedsRender = true );
+	bindCheck( 'displayDrawThroughProjection', () => { previewNeedsRender = true; if ( params.displayDrawThroughProjection && ! hidPolys.length ) scheduleRebuild(); } ); // hidden ink is cleaned only when shown
 	bindCheck( 'includeIntersectionEdges' );
-	bindCheck( 'smoothCurves', () => rebuildLines() );
+	bindCheck( 'smoothCurves', scheduleRebuild );
 	bindCheck( 'visibilityCullMeshes' );
 	bindCheck( 'decimate' );
 
@@ -210,9 +256,9 @@ function bindUI() {
 	bindColor( 'visibleColor', projection );
 	bindColor( 'hiddenColor', drawThrough );
 
-	$( 'strokeWidth' ).addEventListener( 'input', ( e ) => { params.strokeWidth = + e.target.value; $( 'widthVal' ).textContent = params.strokeWidth.toFixed( 2 ); updateLineWidth(); } );
-	$( 'minLineFrac' ).addEventListener( 'input', ( e ) => { params.minLineFrac = + e.target.value; $( 'minLineVal' ).textContent = params.minLineFrac.toFixed( 1 ); rebuildLines(); } );
-	$( 'simplifyFrac' ).addEventListener( 'input', ( e ) => { params.simplifyFrac = + e.target.value; $( 'simplifyVal' ).textContent = params.simplifyFrac.toFixed( 2 ); rebuildLines(); } );
+	$( 'strokeWidth' ).addEventListener( 'input', ( e ) => { params.strokeWidth = + e.target.value; $( 'widthVal' ).textContent = params.strokeWidth.toFixed( 2 ); updateLineWidth(); scheduleRebuild(); } ); // gap bridging follows the pen width
+	$( 'minLineFrac' ).addEventListener( 'input', ( e ) => { params.minLineFrac = + e.target.value; $( 'minLineVal' ).textContent = params.minLineFrac.toFixed( 1 ); scheduleRebuild(); } );
+	$( 'simplifyFrac' ).addEventListener( 'input', ( e ) => { params.simplifyFrac = + e.target.value; $( 'simplifyVal' ).textContent = params.simplifyFrac.toFixed( 2 ); scheduleRebuild(); } );
 	$( 'previewBg' ).addEventListener( 'change', ( e ) => { params.previewBg = e.target.value; previewRenderer.setClearColor( params.previewBg, 1 ); previewNeedsRender = true; } );
 
 	$( 'open' ).addEventListener( 'click', openModel );
@@ -232,6 +278,17 @@ function bindUI() {
 	$( 'flipY' ).addEventListener( 'click', flip( AY ) );
 	$( 'flipZ' ).addEventListener( 'click', flip( AZ ) );
 	$( 'regenerate' ).addEventListener( 'click', generate );
+	$( 'partsFilter' ).addEventListener( 'input', renderGroups );
+	// All / None act on the parts currently listed (so a filter scopes them)
+	const setListed = hide => () => {
+
+		const listed = [ ...$( 'groups' ).querySelectorAll( 'label' ) ].map( l => l.dataset.name );
+		params.hiddenGroups = hide ? [ ...new Set( [ ...params.hiddenGroups, ...listed ] ) ] : params.hiddenGroups.filter( n => ! listed.includes( n ) );
+		renderGroups(); scheduleRebuild(); scheduleGenerate();
+
+	};
+	$( 'partsAll' ).addEventListener( 'click', setListed( false ) );
+	$( 'partsNone' ).addEventListener( 'click', setListed( true ) );
 	$( 'downloadSVG' ).addEventListener( 'click', downloadSVG );
 	$( 'saveConfig' ).addEventListener( 'click', saveConfig );
 	$( 'loadConfig' ).addEventListener( 'click', loadConfig );
@@ -358,6 +415,9 @@ async function loadModelFromPath( path ) {
 		setModel( decodeProxy( await res.arrayBuffer() ) );
 		rawVis = rawHid = null;
 		modelPath = path;
+		params.hiddenGroups = [];
+		groups = await ( await fetch( `${ API }/groups` ) ).json();
+		renderGroups();
 		$( 'downloadSVG' ).disabled = true;
 		outputContainer.innerText = `Loaded ${ fullTris.toLocaleString() } tris — position, then Generate projection`;
 		return true;
@@ -442,15 +502,16 @@ async function generate() {
 				visibilityCull: params.visibilityCullMeshes,
 				simplifyBudget: params.decimate ? params.simplifyBudget : 0,
 				smooth: params.smooth,
+				hiddenGroups: params.hiddenGroups,
 			} ),
 		} );
 
 		if ( ! res.ok ) { outputContainer.innerText = `Projection failed: ${ await res.text() }`; return; }
 
 		const fitPreview = rawVis === null;
-		const { vis, hid } = decodeProject( await res.arrayBuffer() );
-		rawVis = vis; rawHid = hid;
-		rebuildLines( fitPreview ); // dedupe + stitch + speckle-filter, then draw
+		const { vis, hid, parts } = decodeProject( await res.arrayBuffer() );
+		rawVis = vis; rawHid = hid; rawParts = parts;
+		await rebuildLines( fitPreview ); // dedupe + stitch + speckle-filter, then draw
 
 	} catch ( e ) {
 
@@ -485,11 +546,14 @@ function decodeProxy( buf ) {
 function decodeProject( buf ) {
 
 	const dv = new DataView( buf );
-	const visLen = dv.getUint32( 0, true );
-	const hidLen = dv.getUint32( 4, true );
+	const jsonLen = dv.getUint32( 0, true ), head = 4 + ( ( jsonLen + 3 ) & ~ 3 );
+	const parts = JSON.parse( new TextDecoder().decode( new Uint8Array( buf, 4, jsonLen ) ) );
+	const visLen = dv.getUint32( head, true );
+	const hidLen = dv.getUint32( head + 4, true );
 	return {
-		vis: new Float32Array( buf, 8, visLen ).slice(),
-		hid: new Float32Array( buf, 8 + visLen * 4, hidLen ).slice(),
+		vis: new Float32Array( buf, head + 8, visLen ).slice(),
+		hid: new Float32Array( buf, head + 8 + visLen * 4, hidLen ).slice(),
+		parts,
 	};
 
 }
@@ -566,23 +630,94 @@ function updateLineWidth() {
 
 }
 
+// --- stroke cleanup runs in Web Workers: visible and hidden ink in parallel,
+// the UI stays live, and a newer request terminates a stale one. ---
+let cleanupWorkers = [], cleanupSeq = 0, rebuildTimer;
+
+function cleanInWorker( raw, opts, onStage ) {
+
+	const worker = new Worker( new URL( './linework.worker.js', import.meta.url ), { type: 'module' } );
+	cleanupWorkers.push( worker );
+	return new Promise( ( resolve, reject ) => {
+
+		worker.onmessage = ( { data } ) => data.stage ? onStage( data.stage ) : resolve( data );
+		worker.onerror = e => reject( e.error || new Error( e.message ) );
+		worker.postMessage( { raw, ...opts }, [ raw.buffer ] );
+
+	} );
+
+}
+
+// coalesce slider drags and rapid toggles into one cleanup
+function scheduleRebuild() {
+
+	clearTimeout( rebuildTimer );
+	rebuildTimer = setTimeout( () => rebuildLines( false ), 120 );
+
+}
+
 // reprocess the last raw projection with the current cleanup params (no server round-trip)
-function rebuildLines( fitPreview = true ) {
+async function rebuildLines( fitPreview = true ) {
 
 	if ( ! rawVis ) return;
-	const b = rawBoundsXZ( rawVis );
-	const rawMaxDim = Math.max( b.maxX - b.minX, b.maxZ - b.minZ ) || 1;
-	const eps = rawMaxDim * 1e-4; // 0.03mm at the standard 300mm print size
-	const minLen = rawMaxDim * params.minLineFrac / 100;
+	const seq = ++ cleanupSeq;
+	for ( const w of cleanupWorkers ) w.terminate();
+	cleanupWorkers = [];
+	// copy (the buffers are transferred) without hidden parts' ranges
+	const hidden = new Set( params.hiddenGroups );
+	const pick = ( arr, key ) => {
+
+		if ( ! hidden.size ) return arr.slice();
+		const kept = rawParts.filter( p => ! hidden.has( p.name ) );
+		const out = new Float32Array( kept.reduce( ( n, p ) => n + p[ key ][ 1 ], 0 ) );
+		let at = 0;
+		for ( const p of kept ) { out.set( arr.subarray( p[ key ][ 0 ], p[ key ][ 0 ] + p[ key ][ 1 ] ), at ); at += p[ key ][ 1 ]; }
+		return out;
+
+	};
+	const vis = pick( rawVis, 'vis' );
+	const hid = params.displayDrawThroughProjection ? pick( rawHid, 'hid' ) : new Float32Array( 0 );
+	const b = rawBoundsXZ( vis );
+	const rawMaxDim = Math.max( b.maxX - b.minX, b.maxZ - b.minZ, 0 ) || 1;
 	const tolerance = rawMaxDim * params.simplifyFrac / 100;
-	const gap = params.strokeWidth * rawMaxDim / 300; // one pen width at the 300mm print size
-	const prepare = raw => sortPlotterCurves( cleanPlotterCurves( buildPolylines( raw, eps, minLen ).map( p =>
-		simplifyPoly( p, ( tolerance * ( params.smoothCurves ? 0.25 : 1 ) ) ** 2 )
-	).map( p => fitPolyline( p, params.smoothCurves ? tolerance * 0.75 : 0 ) ), rawMaxDim * 1e-9, gap ) );
-	visCurves = prepare( rawVis );
-	hidCurves = prepare( rawHid );
-	visPolys = visCurves.map( c => flattenCurves( c, rawMaxDim / 300 * 0.01 ) );
-	hidPolys = hidCurves.map( c => flattenCurves( c, rawMaxDim / 300 * 0.01 ) );
+	const opts = {
+		eps: rawMaxDim * 1e-4, // 0.03mm at the standard 300mm print size
+		minLen: rawMaxDim * params.minLineFrac / 100,
+		tolerance,
+		smoothCurves: params.smoothCurves,
+		epsilon: rawMaxDim * 1e-9,
+		gap: params.strokeWidth * rawMaxDim / 300, // one pen width at the 300mm print size
+		flatTol: rawMaxDim / 300 * 0.01,
+	};
+	$( 'previewLoader' ).classList.add( 'on' );
+	$( 'downloadSVG' ).disabled = true;
+	const stages = {};
+	const report = which => stage => {
+
+		stages[ which ] = stage;
+		if ( seq === cleanupSeq ) outputContainer.innerText = `Cleaning strokes… ${ Object.entries( stages ).map( ( [ k, v ] ) => `${ k }: ${ v }` ).join( ', ' ) }`;
+
+	};
+	try {
+
+		const [ v, h ] = await Promise.all( [
+			cleanInWorker( vis, opts, report( 'visible' ) ),
+			hid.length ? cleanInWorker( hid, opts, report( 'hidden' ) ) : { curves: [], polys: [] },
+		] );
+		if ( seq !== cleanupSeq ) return; // superseded by a newer request
+		visCurves = v.curves; hidCurves = h.curves;
+		visPolys = v.polys; hidPolys = h.polys;
+
+	} catch ( e ) {
+
+		if ( seq === cleanupSeq ) outputContainer.innerText = `Cleanup failed: ${ e.message }`;
+		return;
+
+	} finally {
+
+		if ( seq === cleanupSeq ) $( 'previewLoader' ).classList.remove( 'on' );
+
+	}
 	setFatLines( projection, visPolys );
 	setFatLines( drawThrough, hidPolys );
 	printBounds = polyBoundsXZ( visPolys.length ? visPolys : hidPolys );
