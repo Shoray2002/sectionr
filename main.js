@@ -29,6 +29,7 @@ import { open, save } from '@tauri-apps/plugin-dialog';
 import { invoke } from '@tauri-apps/api/core';
 import { plotEstimate, formatDuration } from './plotter.js';
 import { curvesPath } from './linework.js';
+import LineworkWorker from './linework.worker.js?worker&inline'; // inlined: no worker fetch through the app's custom URL scheme
 
 const API = 'http://127.0.0.1:8787';
 
@@ -641,7 +642,7 @@ let cleanupWorkers = [], cleanupSeq = 0, rebuildTimer, cleanupBusy = false;
 
 function cleanInWorker( raw, opts, onStage ) {
 
-	const worker = new Worker( new URL( './linework.worker.js', import.meta.url ), { type: 'module' } );
+	const worker = new LineworkWorker();
 	return new Promise( ( resolve, reject ) => {
 
 		// terminate() never settles a pending promise, so a superseded run must

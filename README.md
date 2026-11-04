@@ -51,11 +51,32 @@ npm ci
 npm run tauri -- dev
 ```
 
-To build the app and `.dmg` locally:
+## Build the DMG locally
 
 ```sh
-mkdir -p src-tauri/binaries
-APPLE_SIGNING_IDENTITY=- npm run dmg
+npm run build:dmg
+```
+
+This runs `scripts/build-dmg.sh`, which:
+
+1. Checks for Node, Deno, Rust and the Xcode Command Line Tools.
+2. Runs the JavaScript and Deno tests (pass `--no-test` to skip them).
+3. Builds the frontend and compiles the Deno sidecar into a standalone binary.
+4. Builds the Tauri app and the `.dmg`, signed ad-hoc unless
+   `APPLE_SIGNING_IDENTITY` names a Developer ID certificate.
+5. Verifies the bundle's signature and architecture, then launches the bundled
+   sidecar from outside the repo and makes it answer a health check and load a
+   model, so a sidecar that cannot start fails the build.
+6. Copies the installer to `output/sectionr-<version>-<arch>.dmg`.
+
+The sidecar needs JIT entitlements under the hardened runtime
+(`src-tauri/entitlements.plist`); without them V8 aborts at launch.
+
+A downloaded ad-hoc build is quarantined by macOS and needs this once before
+it opens:
+
+```sh
+xattr -cr /Applications/sectionr.app
 ```
 
 To run the JavaScript tests:
