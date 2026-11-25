@@ -1,6 +1,6 @@
 // node centerline.test.js — pure skeleton parts (canvas rasterising is browser-only)
 import assert from 'node:assert';
-import { skeletonize, outline } from './centerline.js';
+import { skeletonize, outline, fillContours, flattenCommands, centerlineRuns } from './centerline.js';
 
 const bitmap = ( w, h, on ) => {
 
@@ -59,3 +59,22 @@ const stubGlyph = ( adv, commands ) => ( { advanceWidth: adv, getPath: ( x, y ) 
 const stubFont = { unitsPerEm: 1000, getKerningValue: () => 0, charToGlyph: () => stubGlyph( 500, [ { type: 'M', x: 0, y: 0 }, { type: 'Q', x1: 1, y1: 2, x: 3, y: 4 }, { type: 'Z' } ] ) };
 assert.equal( outline( stubFont, 'ab', 10, 100, 200 ), 'M100 200Q101 202 103 204ZM105 200Q106 202 108 204Z' );
 assert( ! outline( stubFont, 'abc', 10, 0, 0 ).includes( 'NaN' ) );
+
+// Pure rasteriser: a square with a square hole (opposite winding) fills as a ring.
+const ring = fillContours( [ [ 1, 1, 9, 1, 9, 9, 1, 9, 1, 1 ], [ 3, 3, 3, 7, 7, 7, 7, 3, 3, 3 ] ], 10, 10 );
+assert.equal( ring[ 1 * 10 + 1 ], 1, 'inside the outer square' );
+assert.equal( ring[ 5 * 10 + 5 ], 0, 'the hole stays empty' );
+assert.equal( ring[ 0 ], 0, 'outside stays empty' );
+assert.equal( ring.reduce( ( a, b ) => a + b, 0 ), 64 - 16 );
+// curves flatten to closed contours within tolerance
+const arc = flattenCommands( [ { type: 'M', x: 0, y: 0 }, { type: 'Q', x1: 10, y1: 0, x: 10, y: 10 }, { type: 'Z' } ], 0.05 );
+assert.equal( arc.length, 1 );
+assert( arc[ 0 ].length > 10 && arc[ 0 ][ 0 ] === arc[ 0 ].at( - 2 ) && arc[ 0 ][ 1 ] === arc[ 0 ].at( - 1 ), 'contour is closed' );
+// a bar-shaped glyph thins to one stroke along its length, with no canvas involved
+const bar = { advanceWidth: 600, getPath: ( x, y, fs ) => { const k = fs / 1000; return { commands: [ { type: 'M', x: x + 100 * k, y: y - 700 * k }, { type: 'L', x: x + 200 * k, y: y - 700 * k }, { type: 'L', x: x + 200 * k, y }, { type: 'L', x: x + 100 * k, y }, { type: 'Z' } ] }; } };
+const barFont = { unitsPerEm: 1000, getKerningValue: () => 0, charToGlyph: () => bar };
+const runs = centerlineRuns( barFont, 'bar', 'I', 10 );
+assert.equal( runs.length, 1, 'one stroke for one stem' );
+const ys = runs[ 0 ].map( p => p[ 1 ] );
+assert( Math.max( ...ys ) - Math.min( ...ys ) > 5, 'the stroke runs the height of the stem' );
+assert( runs[ 0 ].every( p => Math.abs( p[ 0 ] - 1.5 ) < 0.2 ), 'and sits on its centre line' );

@@ -29,6 +29,7 @@ import { open, save } from '@tauri-apps/plugin-dialog';
 import { invoke } from '@tauri-apps/api/core';
 import { plotEstimate, formatDuration } from './plotter.js';
 import { curvesPath } from './linework.js';
+import { DEFAULT_PARAMS, DEFAULT_POSTER, SHEETS } from './design.js';
 import LineworkWorker from './linework.worker.js?worker&inline'; // inlined: no worker fetch through the app's custom URL scheme
 
 const API = 'http://127.0.0.1:8787';
@@ -39,25 +40,8 @@ const API = 'http://127.0.0.1:8787';
 // ponytail: if visible & hidden edges come out swapped, negate this angle.
 const PROJ_SWAP = new Quaternion().setFromAxisAngle( new Vector3( 1, 0, 0 ), - Math.PI / 2 );
 
-const params = {
-	displayDrawThroughProjection: false,
-	includeIntersectionEdges: false,
-	smoothCurves: true, // fit visible strokes without changing surface visibility
-	projectionStyle: 'plotter',
-	angleThreshold: 50,
-	visibilityCullMeshes: false,
-	decimate: false,
-	simplifyBudget: 200000,
-	visibleColor: '#ffffff',
-	hiddenColor: '#999999',
-	strokeWidth: 0.3, // pen width in mm
-	previewBg: '#141414',
-	minLineFrac: 0.1,   // drop strokes shorter than this % of the print's longest side
-	simplifyFrac: 0.06, // curve tolerance as % of longest side (0.18mm at 300mm)
-	smooth: 0,          // Taubin smoothing passes in the sidecar (re-project to apply)
-	hiddenGroups: [],   // model parts (OBJ groups / glTF nodes) left out of the projection
-	autoGenerate: true, // re-project after orientation or projection changes (off for very heavy models)
-};
+const params = structuredClone( DEFAULT_PARAMS ); // projection, pen and colours (see design.js)
+const poster = structuredClone( DEFAULT_POSTER ); // sheet, name and facts
 let groups = []; // [{ name, tris }] of the loaded model
 
 let needsRender = false, previewNeedsRender = false;
@@ -71,7 +55,7 @@ let view, preview, outputContainer;
 
 init();
 // dev-only hooks so the section tab can be driven from a plain browser (no Tauri dialogs)
-if ( import.meta.env.DEV ) window.sectionr = { loadModelFromPath, generate, params, group: () => group, rebuildLines };
+if ( import.meta.env.DEV ) window.sectionr = { loadModelFromPath, generate, params, poster, group: () => group, rebuildLines, applyDesign, currentDesign };
 
 function init() {
 
@@ -190,6 +174,12 @@ function syncUI() {
 	$( 'previewBg' ).value = params.previewBg;
 	previewRenderer.setClearColor( params.previewBg, 1 );
 	renderGroups();
+	preview.style.background = params.previewBg;
+	$( 'sheetW' ).value = poster.sheet[ 0 ]; $( 'sheetH' ).value = poster.sheet[ 1 ];
+	$( 'sheetPreset' ).value = Object.values( SHEETS ).some( s => s.join() === poster.sheet.join() ) ? poster.sheet.join( ',' ) : '';
+	$( 'posterName' ).value = poster.name; $( 'posterShort' ).value = poster.shortName;
+	$( 'posterIndex' ).value = poster.index; $( 'posterCategory' ).value = poster.category;
+	if ( document.activeElement !== $( 'posterSpecs' ) ) $( 'posterSpecs' ).value = poster.specs.join( '\n' );
 	needsRender = previewNeedsRender = true;
 
 }
@@ -258,14 +248,14 @@ function bindUI() {
 	$( 'smooth' ).addEventListener( 'input', ( e ) => { params.smooth = + e.target.value; $( 'smoothVal' ).textContent = e.target.value; scheduleGenerate(); } );
 	$( 'simplifyBudget' ).addEventListener( 'input', ( e ) => { params.simplifyBudget = + e.target.value; $( 'budgetVal' ).textContent = fmtBudget( params.simplifyBudget ); if ( params.decimate ) scheduleGenerate(); } );
 
-	const bindColor = ( id, line ) => $( id ).addEventListener( 'input', ( e ) => { params[ id ] = e.target.value; line.material.color.set( e.target.value ); previewNeedsRender = true; } );
+	const bindColor = ( id, line ) => $( id ).addEventListener( 'input', ( e ) => { params[ id ] = e.target.value; line.material.color.set( e.target.value ); previewNeedsRender = true; pushDesign(); refreshPoster(); } );
 	bindColor( 'visibleColor', projection );
 	bindColor( 'hiddenColor', drawThrough );
 
 	$( 'strokeWidth' ).addEventListener( 'input', ( e ) => { params.strokeWidth = + e.target.value; $( 'widthVal' ).textContent = params.strokeWidth.toFixed( 2 ); updateLineWidth(); scheduleRebuild(); } ); // gap bridging follows the pen width
 	$( 'minLineFrac' ).addEventListener( 'input', ( e ) => { params.minLineFrac = + e.target.value; $( 'minLineVal' ).textContent = params.minLineFrac.toFixed( 1 ); scheduleRebuild(); } );
 	$( 'simplifyFrac' ).addEventListener( 'input', ( e ) => { params.simplifyFrac = + e.target.value; $( 'simplifyVal' ).textContent = params.simplifyFrac.toFixed( 2 ); scheduleRebuild(); } );
-	$( 'previewBg' ).addEventListener( 'change', ( e ) => { params.previewBg = e.target.value; previewRenderer.setClearColor( params.previewBg, 1 ); previewNeedsRender = true; } );
+	$( 'previewBg' ).addEventListener( 'change', ( e ) => { params.previewBg = e.target.value; previewRenderer.setClearColor( params.previewBg, 1 ); preview.style.background = params.previewBg; previewNeedsRender = true; pushDesign(); } );
 
 	$( 'open' ).addEventListener( 'click', openModel );
 
@@ -283,6 +273,17 @@ function bindUI() {
 	$( 'flipY' ).addEventListener( 'click', flip( AY ) );
 	$( 'flipZ' ).addEventListener( 'click', flip( AZ ) );
 	$( 'regenerate' ).addEventListener( 'click', generate );
+
+	// poster fields: every edit updates the design, the sidecar and the composed sheet
+	const posterChanged = () => { pushDesign(); refreshPoster(); };
+	for ( const [ name, size ] of Object.entries( SHEETS ) ) $( 'sheetPreset' ).add( new Option( `${ name } · ${ size.join( ' × ' ) }`, size.join( ',' ) ) );
+	$( 'sheetPreset' ).add( new Option( 'Custom', '' ) );
+	$( 'sheetPreset' ).addEventListener( 'change', ( e ) => { if ( e.target.value ) { poster.sheet = e.target.value.split( ',' ).map( Number ); syncUI(); posterChanged(); } } );
+	for ( const [ id, at ] of [ [ 'sheetW', 0 ], [ 'sheetH', 1 ] ] ) $( id ).addEventListener( 'change', ( e ) => { const v = + e.target.value; if ( v >= 100 && v <= 1500 ) { poster.sheet[ at ] = v; syncUI(); posterChanged(); } else syncUI(); } );
+	for ( const [ id, key ] of [ [ 'posterName', 'name' ], [ 'posterShort', 'shortName' ], [ 'posterIndex', 'index' ], [ 'posterCategory', 'category' ] ] ) $( id ).addEventListener( 'input', ( e ) => { poster[ key ] = e.target.value; posterChanged(); } );
+	$( 'posterSpecs' ).addEventListener( 'input', ( e ) => { poster.specs = e.target.value.split( '\n' ).map( l => l.trim() ).filter( Boolean ); posterChanged(); } );
+	$( 'posterView' ).addEventListener( 'change', refreshPoster );
+	followDesign();
 	$( 'partsFilter' ).addEventListener( 'input', renderGroups );
 	// All / None act on the parts currently listed (so a filter scopes them)
 	const setListed = hide => () => {
@@ -442,7 +443,7 @@ async function saveConfig() {
 
 	if ( ! model || ! modelPath ) { outputContainer.innerText = 'Load a model first'; return; }
 
-	const config = { modelPath, quaternion: group.quaternion.toArray(), params };
+	const config = currentDesign();
 	const path = await save( { defaultPath: 'sectionr-config.json', filters: [ { name: 'Config', extensions: [ 'json' ] } ] } );
 	if ( ! path ) return;
 	try {
@@ -475,19 +476,98 @@ async function loadConfig() {
 
 	}
 
-	if ( ! await loadModelFromPath( config.modelPath, false ) ) return; // resets group.quaternion to identity
+	await applyDesign( config );
 
-	Object.assign( params, config.params || {} );
-	syncUI();
-	if ( config.quaternion ) group.quaternion.fromArray( config.quaternion );
-	needsRender = true;
-	generate(); // recreate the projection from the restored setup
+}
+
+// --- the design document: one object the app, the sidecar and MCP clients share ---
+
+function currentDesign() {
+
+	return { modelPath, quaternion: group.quaternion.toArray(), params, poster };
+
+}
+
+// Take on a whole design (from a saved file or pushed by an MCP client), then
+// recreate the projection from it.
+let applyingDesign = false;
+async function applyDesign( d ) {
+
+	applyingDesign = true; // our own controls change below; do not echo that back to the sidecar
+	clearTimeout( pushTimer );
+	try {
+
+		if ( d.modelPath && d.modelPath !== modelPath && ! await loadModelFromPath( d.modelPath, false ) ) return; // resets group.quaternion to identity
+		Object.assign( params, d.params || {} );
+		Object.assign( poster, d.poster || {} );
+		syncUI();
+		if ( d.quaternion && model ) group.quaternion.fromArray( d.quaternion );
+		needsRender = true;
+		if ( model ) await generate();
+
+	} finally {
+
+		applyingDesign = false;
+
+	}
+
+}
+
+// tell the sidecar what the app is showing, so an MCP client can pick it up
+let pushTimer;
+function pushDesign() {
+
+	if ( applyingDesign || ! modelPath ) return;
+	clearTimeout( pushTimer );
+	pushTimer = setTimeout( () => fetch( `${ API }/design`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify( currentDesign() ) } ).catch( () => {} ), 250 );
+
+}
+
+// follow changes an MCP client makes; EventSource reconnects if the sidecar restarts
+function followDesign() {
+
+	new EventSource( `${ API }/design/events` ).onmessage = ( e ) => applyDesign( JSON.parse( e.data ).design );
+	fetch( `${ API }/design` ).then( r => r.json() ).then( ( { design } ) => { if ( design.modelPath && ! modelPath ) applyDesign( design ); } ).catch( () => {} );
+
+}
+
+// --- poster view: the sidecar composes the sheet (drawing + name, facts, ticks) ---
+
+let posterTimer, posterSvg = null, posterSeq = 0;
+function refreshPoster() {
+
+	$( 'posterImg' ).style.display = $( 'posterView' ).checked ? 'block' : 'none';
+	clearTimeout( posterTimer );
+	if ( ! $( 'posterView' ).checked || ! modelPath ) return;
+	posterTimer = setTimeout( async () => {
+
+		const seq = ++ posterSeq;
+		try {
+
+			const res = await fetch( `${ API }/compose`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify( currentDesign() ) } );
+			if ( seq !== posterSeq ) return;
+			if ( ! res.ok ) { outputContainer.innerText = `Poster failed: ${ ( await res.text() ).split( '\n' )[ 0 ] }`; return; }
+			const { svg, summary } = await res.json();
+			posterSvg = svg;
+			URL.revokeObjectURL( $( 'posterImg' ).src );
+			$( 'posterImg' ).src = URL.createObjectURL( new Blob( [ svg ], { type: 'image/svg+xml' } ) );
+			outputContainer.innerText = `Poster ${ summary.sheetMm.join( ' × ' ) } mm · ${ summary.strokes.toLocaleString() } strokes · ${ summary.inkMetres } m ink · ~${ summary.estimatedPlotTime } · name: ${ summary.name.rule }`;
+			$( 'downloadSVG' ).disabled = false;
+
+		} catch ( e ) {
+
+			if ( seq === posterSeq ) outputContainer.innerText = `Poster failed: ${ e.message }`;
+
+		}
+
+	}, 200 );
 
 }
 
 async function generate() {
 
 	if ( ! model ) return;
+	pushDesign();
 
 	const btn = document.getElementById( 'regenerate' );
 	btn.disabled = true;
@@ -668,6 +748,7 @@ function scheduleRebuild() {
 async function rebuildLines( fitPreview = true ) {
 
 	if ( ! rawVis ) return;
+	pushDesign();
 	const seq = ++ cleanupSeq;
 	for ( const { worker, cancel } of cleanupWorkers ) { worker.terminate(); cancel(); }
 	cleanupWorkers = [];
@@ -737,6 +818,7 @@ async function rebuildLines( fitPreview = true ) {
 	const plotted = params.displayDrawThroughProjection ? visPolys.concat( hidPolys ) : visPolys;
 	const { penDownMm, penUpMm, seconds } = plotEstimate( plotted, 300 / maxDim );
 	outputContainer.innerText = `${ visPolys.length } visible + ${ hidPolys.length } hidden strokes · ~${ formatDuration( seconds ) } to plot (${ ( penDownMm / 1000 ).toFixed( 1 ) } m ink, ${ ( penUpMm / 1000 ).toFixed( 1 ) } m travel, ${ plotted.length } lifts)`;
+	refreshPoster();
 
 }
 
@@ -808,6 +890,14 @@ function resize() {
 // --- SVG export (the same fitted curves shown in the preview) ---
 async function downloadSVG() {
 
+	if ( $( 'posterView' ).checked && posterSvg ) {
+
+		const file = await save( { defaultPath: `${ ( poster.shortName || poster.name || 'poster' ).toLowerCase().replace( /[^a-z0-9]+/g, '-' ) }.svg`, filters: [ { name: 'SVG', extensions: [ 'svg' ] } ] } );
+		if ( ! file ) return;
+		try { await invoke( 'save_svg', { path: file, content: posterSvg } ); outputContainer.innerText = `Saved ${ file }`; } catch ( e ) { outputContainer.innerText = `Save failed: ${ e }`; }
+		return;
+
+	}
 	if ( ! visPolys.length ) return;
 	const exportHidden = params.displayDrawThroughProjection && hidPolys.length > 0;
 

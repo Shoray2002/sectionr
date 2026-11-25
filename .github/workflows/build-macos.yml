@@ -43,6 +43,7 @@ jobs:
         run: |
           node --test ./*.test.js scripts/clean-svg.test.js
           deno run -A server/parallel-edges.test.js
+          deno run -A server/mcp.test.js
 
       - name: Build app and installer
         env:

@@ -14,6 +14,10 @@
 //                             with per-part ranges so the frontend can hide parts without re-projecting
 //   GET  /gfont?family=X   -> full TTF bytes for a Google Font (the webview can't:
 //                             browsers get subsetted woff2, which opentype.js can't parse)
+//   GET/PUT /design       -> the current design document (see ../design.js)
+//   GET  /design/events   -> server-sent events when an MCP client changes it
+//   POST /compose (design, or empty for the current one) -> {svg, summary}
+//   POST /mcp             -> MCP tools for driving all of the above (see mcp.js)
 //   POST /overpass (body = Overpass QL) -> OSM JSON, tried against public
 //                             mirrors (browser fetches get flaky 406s from overpass-api.de)
 
@@ -28,6 +32,9 @@ import { mergeVertices, mergeGeometries } from "../node_modules/three/examples/j
 import { MeshoptSimplifier } from "meshoptimizer";
 import { projectionSettings } from "../plotter.js";
 import { ParallelEdges } from "./parallel-edges.js";
+import { createEngine } from "./engine.js";
+import { createMcp } from "./mcp.js";
+import { defaultDesign, mergeDesign } from "../design.js";
 
 // three starts an internal rAF loop on init(); Deno has no rAF / DOM. Stub them.
 // Fire ASAP (not at 16ms): the projection's nextFrame() yields between every compute
@@ -57,7 +64,17 @@ await renderer.init();
 let fullRes = null;   // currently loaded full-resolution Object3D (pivot Group)
 let projCache = null; // cached projection input: { budget, smooth, pivot }
 const parallelEdges = new ParallelEdges();
-let modelBusy = false;
+let loadedPath = null;     // file behind fullRes
+let lastProjection = null; // { key, vis, hid, parts } of the most recent projection
+// The loaded model and workers belong to one operation at a time. Requests from
+// the app and from MCP clients queue here instead of colliding.
+let modelLock = Promise.resolve();
+function lockModel() {
+  let release;
+  const previous = modelLock;
+  modelLock = new Promise((r) => (release = r));
+  return previous.then(() => release);
+}
 
 function disposeObject(obj) {
   obj?.traverse?.((o) => { if (o.isMesh) o.geometry?.dispose?.(); });
@@ -304,17 +321,71 @@ function packProject(vis, hid, parts) {
 
 // --- server ----------------------------------------------------------------
 
+async function loadModel(path) {
+  const t0 = performance.now();
+  const obj = await parseModel(path);
+  // center the model in a pivot Group so frontend rotation spins about its center
+  // and the projected lines overlay the displayed proxy.
+  obj.updateMatrixWorld(true);
+  const c = new THREE.Box3().setFromObject(obj).getCenter(new THREE.Vector3());
+  obj.position.sub(c);
+  const pivot = new THREE.Group();
+  pivot.add(obj);
+  pivot.updateMatrixWorld(true);
+  parallelEdges.dispose();
+  disposeObject(fullRes);
+  disposeObject(projCache?.pivot);
+  projCache = null;
+  fullRes = pivot;
+  loadedPath = path;
+  lastProjection = null;
+  const tris = triangleCount(fullRes);
+  const proxy = await buildProxy(fullRes);
+  log(`loaded ${path} — ${tris.toLocaleString()} tris, proxy ${proxy.index.count / 3 | 0} tris (${(performance.now() - t0).toFixed(0)}ms)`);
+  return { tris, proxy };
+}
+
+function modelGroups() {
+  const tris = new Map();
+  fullRes?.traverse((o) => { if (o.isMesh) tris.set(o.name, (tris.get(o.name) ?? 0) + triangleCount(o)); });
+  return [...tris].map(([name, tris]) => ({ name, tris })).sort((a, b) => b.tris - a.tris);
+}
+
+// The app and the engine often ask for the same projection back to back (the app
+// redraws after an MCP change), so the last one is kept.
+async function projectCached(body) {
+  const key = JSON.stringify([loadedPath, (body.quaternion ?? [0, 0, 0, 1]).map((n) => +n.toFixed(9)), body.projectionStyle ?? "detailed", body.angleThreshold ?? 50,
+    !!body.includeIntersectionEdges, !!body.visibilityCull, body.simplifyBudget || 0, body.smooth | 0, [...(body.hiddenGroups ?? [])].sort()]);
+  if (lastProjection?.key === key) return lastProjection;
+  const t0 = performance.now();
+  const { vis, hid, parts } = await project(body.quaternion ?? [0, 0, 0, 1], body);
+  log(`projected — ${vis.length / 6 | 0} vis + ${hid.length / 6 | 0} hidden segs (${(performance.now() - t0).toFixed(0)}ms)`);
+  return (lastProjection = { key, vis, hid, parts });
+}
+
+async function runModel(fn) {
+  const release = await lockModel();
+  try { return await fn(); } catch (e) { parallelEdges.dispose(); throw e; } finally { release(); }
+}
+
+const engine = createEngine({ runModel, loadModel, loadedPath: () => loadedPath, projectCached, groups: modelGroups });
+const mcp = createMcp(engine);
+// Browsers send an Origin header; local tools do not. Only the app's own pages may
+// call this server, so a website open in a browser cannot reach the model or files.
+const TRUSTED_ORIGIN = /^(tauri:\/\/localhost|https?:\/\/tauri\.localhost|https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?)$/;
+
 const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*", "Access-Control-Allow-Methods": "*", "Access-Control-Expose-Headers": "*" };
 const port = Number(Deno.args[0]) || 8787;
 
 Deno.serve({ port, hostname: "127.0.0.1", onListen: () => log(`sectionr sidecar on http://127.0.0.1:${port}`) }, async (req) => {
+  const origin = req.headers.get("origin");
+  if (origin && !TRUSTED_ORIGIN.test(origin)) return new Response("forbidden origin", { status: 403 });
   if (req.method === "OPTIONS") return new Response(null, { headers: CORS });
   const { pathname, searchParams } = new URL(req.url);
-  // The loaded model and workers belong to one generation at a time. Keep map,
-  // font and health requests available while the CPU workers are running.
+  const json = (value) => new Response(JSON.stringify(value), { headers: { ...CORS, "Content-Type": "application/json" } });
+  // Keep map, font and health requests available while the CPU workers are running.
   const modelRequest = req.method === "POST" && (pathname === "/load" || pathname === "/project");
-  if (modelRequest && modelBusy) return new Response("Model is busy; wait for the current operation.", { status: 409, headers: CORS });
-  if (modelRequest) modelBusy = true;
+  const release = modelRequest ? await lockModel() : null;
   try {
     if (pathname === "/health") return new Response("ok", { headers: CORS });
 
@@ -394,42 +465,42 @@ Deno.serve({ port, hostname: "127.0.0.1", onListen: () => log(`sectionr sidecar 
 
     if (pathname === "/load" && req.method === "POST") {
       const { path } = await req.json();
-      const t0 = performance.now();
-      const obj = await parseModel(path);
-      // center the model in a pivot Group so frontend rotation spins about its center
-      // and the projected lines overlay the displayed proxy.
-      obj.updateMatrixWorld(true);
-      const c = new THREE.Box3().setFromObject(obj).getCenter(new THREE.Vector3());
-      obj.position.sub(c);
-      const pivot = new THREE.Group();
-      pivot.add(obj);
-      pivot.updateMatrixWorld(true);
-      parallelEdges.dispose();
-      disposeObject(fullRes);
-      disposeObject(projCache?.pivot);
-      projCache = null;
-      fullRes = pivot;
-      const tris = triangleCount(fullRes);
-      const proxy = await buildProxy(fullRes);
-      const ms = (performance.now() - t0).toFixed(0);
-      log(`loaded ${path} — ${tris.toLocaleString()} tris, proxy ${proxy.index.count / 3 | 0} tris (${ms}ms)`);
+      const { tris, proxy } = await loadModel(path);
       return new Response(packProxy(proxy), { headers: { ...CORS, "Content-Type": "application/octet-stream", "X-Full-Tris": String(tris) } });
     }
 
-    if (pathname === "/groups" && req.method === "GET") {
-      const tris = new Map();
-      fullRes?.traverse((o) => { if (o.isMesh) tris.set(o.name, (tris.get(o.name) ?? 0) + triangleCount(o)); });
-      const groups = [...tris].map(([name, tris]) => ({ name, tris })).sort((a, b) => b.tris - a.tris);
-      return new Response(JSON.stringify(groups), { headers: { ...CORS, "Content-Type": "application/json" } });
-    }
+    if (pathname === "/groups" && req.method === "GET") return json(modelGroups());
 
     if (pathname === "/project" && req.method === "POST") {
-      const body = await req.json();
-      const t0 = performance.now();
-      const { vis, hid, parts } = await project(body.quaternion ?? [0, 0, 0, 1], body);
-      log(`projected — ${vis.length / 6 | 0} vis + ${hid.length / 6 | 0} hidden segs (${(performance.now() - t0).toFixed(0)}ms)`);
+      const { vis, hid, parts } = await projectCached(await req.json());
       return new Response(packProject(vis, hid, parts), { headers: { ...CORS, "Content-Type": "application/octet-stream" } });
     }
+
+    if (pathname === "/design" && req.method === "GET") return json({ design: engine.design(), rev: engine.rev() });
+    if (pathname === "/design" && req.method === "PUT") { engine.set(await req.json(), "app"); return json({ rev: engine.rev() }); }
+
+    if (pathname === "/design/events") {
+      const enc = new TextEncoder();
+      let off, beat;
+      const stream = new ReadableStream({
+        start(c) {
+          const stop = () => { off?.(); clearInterval(beat); };
+          const send = (chunk) => { try { c.enqueue(enc.encode(chunk)); } catch { stop(); } };
+          off = engine.subscribe((m) => { if (m.source !== "app") send(`data: ${JSON.stringify(m)}\n\n`); });
+          beat = setInterval(() => send(": keep-alive\n\n"), 15_000);
+        },
+        cancel() { off?.(); clearInterval(beat); },
+      });
+      return new Response(stream, { headers: { ...CORS, "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } });
+    }
+
+    if (pathname === "/compose" && req.method === "POST") {
+      const body = await req.text();
+      const out = await engine.render(body ? mergeDesign(defaultDesign(), JSON.parse(body), false) : undefined);
+      return json({ svg: out.svg, summary: engine.summary(out) });
+    }
+
+    if (pathname === "/mcp") return mcp(req, CORS);
 
     return new Response("not found", { status: 404, headers: CORS });
   } catch (e) {
@@ -437,6 +508,6 @@ Deno.serve({ port, hostname: "127.0.0.1", onListen: () => log(`sectionr sidecar 
     logErr(e);
     return new Response(String(e?.stack || e), { status: 500, headers: CORS });
   } finally {
-    if (modelRequest) modelBusy = false;
+    release?.();
   }
 });

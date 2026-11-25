@@ -3,36 +3,114 @@
 // trace the skeleton into polylines, map back to mm. The result is stroked at
 // pen width — one pass per stem — instead of a filled (double-edged) outline.
 // Approximate by nature: junctions can wobble a fraction of a pen width.
-// skeletonize() is pure and node-testable; centerlineText() needs a canvas.
+// Everything here is pure (no canvas), so it runs in the app, in workers and in
+// the sidecar alike.
 import { thin } from './mapsvg.js';
 
 const f = ( n ) => + n.toFixed( 3 );
 
 // opentype's toPathData() optimiser emits NaN x-coordinates mid-glyph on some
 // fonts (Orbitron), which silently truncates the string: serialise ourselves.
-const pathData = ( path ) => path.commands.map( c =>
+export const pathData = ( path ) => path.commands.map( c =>
 	c.type === 'Z' ? 'Z'
 		: c.type === 'Q' ? `Q${ f( c.x1 ) } ${ f( c.y1 ) } ${ f( c.x ) } ${ f( c.y ) }`
 			: c.type === 'C' ? `C${ f( c.x1 ) } ${ f( c.y1 ) } ${ f( c.x2 ) } ${ f( c.y2 ) } ${ f( c.x ) } ${ f( c.y ) }`
 				: `${ c.type }${ f( c.x ) } ${ f( c.y ) }` ).join( '' );
 
 // glyph-by-glyph with kerning, bypassing opentype's GSUB feature pipeline
-// (font.getPath crashes on some fonts' ccmp tables, e.g. Space Mono)
-export function outline( font, text, fs, x, y ) {
+// (font.getPath crashes on some fonts' ccmp tables, e.g. Space Mono).
+// Returns the raw path commands for a line of text, in the units of fs.
+export function outlineCommands( font, text, fs, x, y ) {
 
-	const scale = fs / font.unitsPerEm;
-	let d = '', prev = null;
+	const scale = fs / font.unitsPerEm, out = [];
+	let prev = null;
 	for ( const ch of text ) {
 
 		const g = font.charToGlyph( ch );
 		if ( prev ) x += font.getKerningValue( prev, g ) * scale;
-		d += pathData( g.getPath( x, y, fs ) );
+		out.push( ...g.getPath( x, y, fs ).commands );
 		x += g.advanceWidth * scale;
 		prev = g;
 
 	}
 
-	return d;
+	return out;
+
+}
+
+export function outline( font, text, fs, x, y ) {
+
+	return pathData( { commands: outlineCommands( font, text, fs, x, y ) } );
+
+}
+
+// Path commands -> closed contours as flat [x, y, x, y, ...] arrays. Curves are
+// split so no chord strays more than tol from the true curve.
+export function flattenCommands( commands, tol ) {
+
+	const out = [];
+	let cur = null, x = 0, y = 0;
+	const dist = ( px, py, ax, ay, bx, by ) => {
+
+		const dx = bx - ax, dy = by - ay, len = Math.hypot( dx, dy );
+		return len ? Math.abs( dx * ( py - ay ) - dy * ( px - ax ) ) / len : Math.hypot( px - ax, py - ay );
+
+	};
+	const close = () => { if ( cur && cur.length > 2 ) { if ( cur[ 0 ] !== cur.at( - 2 ) || cur[ 1 ] !== cur.at( - 1 ) ) cur.push( cur[ 0 ], cur[ 1 ] ); out.push( cur ); } cur = null; };
+	for ( const c of commands ) {
+
+		if ( c.type === 'M' ) { close(); cur = [ c.x, c.y ]; } else if ( c.type === 'Z' ) { close(); continue; } else if ( ! cur ) continue;
+		else if ( c.type === 'L' ) cur.push( c.x, c.y );
+		else {
+
+			const cubic = c.type === 'C';
+			const d = Math.max( dist( c.x1, c.y1, x, y, c.x, c.y ), cubic ? dist( c.x2, c.y2, x, y, c.x, c.y ) : 0 );
+			const n = Math.min( 64, Math.max( 1, Math.ceil( Math.sqrt( d / tol ) ) ) );
+			for ( let i = 1; i <= n; i ++ ) {
+
+				const t = i / n, u = 1 - t;
+				if ( cubic ) cur.push( u * u * u * x + 3 * u * u * t * c.x1 + 3 * u * t * t * c.x2 + t * t * t * c.x, u * u * u * y + 3 * u * u * t * c.y1 + 3 * u * t * t * c.y2 + t * t * t * c.y );
+				else cur.push( u * u * x + 2 * u * t * c.x1 + t * t * c.x, u * u * y + 2 * u * t * c.y1 + t * t * c.y );
+
+			}
+
+		}
+		x = c.x; y = c.y;
+
+	}
+	close();
+	return out;
+
+}
+
+// Nonzero-winding fill of closed contours into a 0/1 bitmap, sampled at pixel
+// centres. Replaces the browser canvas the skeleton used to need.
+export function fillContours( contours, w, h ) {
+
+	const rows = Array.from( { length: h }, () => [] );
+	for ( const p of contours ) for ( let i = 0; i < p.length - 2; i += 2 ) {
+
+		const x0 = p[ i ], y0 = p[ i + 1 ], x1 = p[ i + 2 ], y1 = p[ i + 3 ];
+		if ( y0 === y1 ) continue;
+		const dir = y1 > y0 ? 1 : - 1, top = Math.min( y0, y1 ), bot = Math.max( y0, y1 );
+		for ( let r = Math.max( 0, Math.ceil( top - 0.5 ) ); r < h && r + 0.5 < bot; r ++ ) rows[ r ].push( [ x0 + ( r + 0.5 - y0 ) / ( y1 - y0 ) * ( x1 - x0 ), dir ] );
+
+	}
+	const img = new Uint8Array( w * h );
+	rows.forEach( ( hits, r ) => {
+
+		hits.sort( ( a, b ) => a[ 0 ] - b[ 0 ] );
+		let wind = 0;
+		for ( let i = 0; i < hits.length - 1; i ++ ) {
+
+			wind += hits[ i ][ 1 ];
+			if ( ! wind ) continue;
+			for ( let c = Math.max( 0, Math.ceil( hits[ i ][ 0 ] - 0.5 ) ); c < w && c + 0.5 < hits[ i + 1 ][ 0 ]; c ++ ) img[ r * w + c ] = 1;
+
+		}
+
+	} );
+	return img;
 
 }
 
@@ -149,30 +227,30 @@ export function skeletonize( img, w, h ) {
 const PX_EM = 96; // raster resolution per em — stems stay ≥3px down to ~2mm text
 const cache = new Map(); // previews rebuild per keystroke; skeletons don't change
 
-// centerline path data for text with its baseline at (x, y) in mm
-export function centerlineText( font, fontKey, text, fs, x, y ) {
+// Single-line strokes for text, as polylines [[x, y], ...] in mm relative to the
+// text origin (baseline start). Cached, since previews rebuild per keystroke.
+export function centerlineRuns( font, fontKey, text, fs ) {
 
 	const key = `${ fontKey }|${ fs }|${ text }`;
 	const hit = cache.get( key );
-	if ( hit !== undefined ) return shift( hit, x, y );
+	if ( hit !== undefined ) return hit;
 	const PAD = 4, base = Math.ceil( PX_EM * 1.1 );
 	const s = PX_EM / fs; // px per mm
 	const w = Math.ceil( advance( font, text, PX_EM ) ) + 2 * PAD;
 	const h = Math.ceil( PX_EM * 1.5 ) + 2 * PAD;
-	const cv = document.createElement( 'canvas' );
-	cv.width = w;
-	cv.height = h;
-	const ctx = cv.getContext( '2d', { willReadFrequently: true } );
-	ctx.fill( new Path2D( outline( font, text, PX_EM, PAD, base ) ) );
-	const rgba = ctx.getImageData( 0, 0, w, h ).data;
-	const img = new Uint8Array( w * h );
-	for ( let i = 0; i < img.length; i ++ ) img[ i ] = rgba[ i * 4 + 3 ] > 127 ? 1 : 0;
-	// polylines relative to the text origin, in mm — cacheable across (x, y)
+	const img = fillContours( flattenCommands( outlineCommands( font, text, PX_EM, PAD, base ), 0.2 ), w, h );
 	const runs = skeletonize( img, w, h )
 		.map( poly => thin( poly.map( ( [ px, py ] ) => [ ( px - PAD ) / s, ( py - base ) / s ] ), 1 / s ) );
 	if ( cache.size > 300 ) cache.clear(); // ponytail: crude cap beats an LRU here
 	cache.set( key, runs );
-	return shift( runs, x, y );
+	return runs;
+
+}
+
+// centerline path data for text with its baseline at (x, y) in mm
+export function centerlineText( font, fontKey, text, fs, x, y ) {
+
+	return shift( centerlineRuns( font, fontKey, text, fs ), x, y );
 
 }
 

@@ -30,6 +30,8 @@
     #divider { flex: 0 0 6px; cursor: col-resize; background: #2a2a2a; }
     #divider:hover { background: #3f3f3f; }
     #view canvas, #preview canvas { display: block; }
+    #posterImg { display: none; position: absolute; inset: 28px 16px 16px; width: calc(100% - 32px); height: calc(100% - 44px); object-fit: contain; background: inherit; }
+    #posterFields input[type=text], #posterFields textarea { width: 100%; margin-top: 6px; }
     .tag { position: absolute; top: 8px; left: 10px; font-size: 11px; color: #6b7280; pointer-events: none; }
     .loader { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; pointer-events: none; }
     .loader.on { display: flex; }
@@ -85,7 +87,7 @@
   <div id="app">
     <div id="view"><div class="tag">drag to position · scroll to zoom</div><div id="viewLoader" class="loader"></div></div>
     <div id="divider"></div>
-    <div id="preview"><div class="tag">projection preview</div><div id="previewLoader" class="loader"></div></div>
+    <div id="preview"><div class="tag">projection preview</div><img id="posterImg" alt="Composed poster"><div id="previewLoader" class="loader"></div></div>
     <div id="panel" class="panel">
       <div id="panelScroll">
       <h1>sectionr</h1>
@@ -167,6 +169,18 @@
           <option value="#15396b">Blueprint blue</option>
         </select>
       </div>
+
+      <h2>Poster</h2>
+      <div id="posterFields">
+        <div class="check"><input id="posterView" type="checkbox"><label for="posterView">Show as poster</label></div>
+        <div class="row"><label for="sheetPreset">Sheet</label><select id="sheetPreset"></select></div>
+        <div class="row"><label for="sheetW">Size (mm)</label><span><input id="sheetW" type="number" min="100" max="1500" style="width:64px"> × <input id="sheetH" type="number" min="100" max="1500" style="width:64px" aria-label="Sheet height"></span></div>
+        <input id="posterName" type="text" placeholder="Name, e.g. James Webb Space Telescope" aria-label="Poster name">
+        <input id="posterShort" type="text" placeholder="Short name, used if the full one cannot fit" aria-label="Short name">
+        <div class="row" style="gap:6px"><input id="posterIndex" type="text" placeholder="PS—004" aria-label="Index"><input id="posterCategory" type="text" placeholder="SPACE 04/05" aria-label="Category"></div>
+        <textarea id="posterSpecs" rows="4" placeholder="One fact per line, e.g. Mirror 6.5 m" aria-label="Facts"></textarea>
+      </div>
+      <p class="hint">Measure the card and enter its real size. Text sizes follow the pen width set under Stroke.</p>
 
       <h2>Config</h2>
       <div class="grid2"><button id="saveConfig">Save</button><button id="loadConfig">Load</button></div>

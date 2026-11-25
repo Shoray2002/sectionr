@@ -21,6 +21,7 @@ need hdiutil "macOS only"
 if [ "${1:-}" != "--no-test" ]; then
   node --test ./*.test.js scripts/clean-svg.test.js
   deno run -A server/parallel-edges.test.js
+  deno run -A server/mcp.test.js
 fi
 
 # tauri build runs beforeBuildCommand first: vite build + `deno compile` of the sidecar
@@ -47,6 +48,8 @@ if ! curl -sf -m 2 "http://127.0.0.1:$PORT/health" >/dev/null; then
   echo "bundled sidecar did not answer /health:" >&2; cat /tmp/sectionr-sidecar-smoke.log >&2; exit 1
 fi
 curl -sf -m 60 -X POST "http://127.0.0.1:$PORT/load" -H 'Content-Type: application/json' -d '{"path":"sphere:64"}' -o /dev/null
+# the MCP endpoint ships inside the same binary; make sure it answers too
+curl -sf -m 10 -X POST "http://127.0.0.1:$PORT/mcp" -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | grep -q '"render"'
 kill $SIDECAR_PID; wait $SIDECAR_PID 2>/dev/null || true
 
 VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
