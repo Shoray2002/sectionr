@@ -52,7 +52,7 @@ export function createEngine(host) {
     sheetMm: d.poster.sheet, penMm: d.params.strokeWidth,
     strokes: stats.strokes, inkMetres: +(stats.penDownMm / 1000).toFixed(1), travelMetres: +(stats.penUpMm / 1000).toFixed(1),
     estimatedPlotTime: formatDuration(stats.seconds),
-    name: { lines: layout.name.lines.map((l) => l.toUpperCase()), sizeMm: +layout.name.size.toFixed(1), rule: layout.name.rule },
+    name: { lines: layout.name.lines, sizeMm: +layout.name.size.toFixed(1), rule: layout.name.rule },
     specLines: layout.specs, signature,
     drawingBoxMm: [+layout.lineW.toFixed(1), +(layout.artBot - layout.artTop).toFixed(1)],
   });

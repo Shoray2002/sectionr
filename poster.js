@@ -9,15 +9,17 @@ import { flattenCurves, curvesPath } from './linework.js';
 import { plotEstimate } from './plotter.js';
 
 export const TICK = 10, ARM = 5, MARGIN = 20;
-export const NAME_SIZE = 16, NAME_FLOOR = 11;
+export const NAME_SIZE = 17, NAME_FLOOR = 11;
 
 // The four-step name rule. em( text ) is the width of text in em of the display
 // face. Returns null when even two scaled lines would drop below the floor.
+// Lettering is set exactly as typed: the name in title case, facts in sentence
+// case. All-capitals read as too futuristic and were dropped on 26 Nov 2026.
 export function fitName( name, lineW, em ) {
 
 	const words = name.trim().split( /\s+/ ).filter( Boolean );
 	if ( ! words.length ) return { lines: [], size: NAME_SIZE, step: 0, rule: 'no name' };
-	const U = t => em( t.toUpperCase() );
+	const U = em;
 	if ( U( words.join( ' ' ) ) * NAME_SIZE <= lineW ) return { lines: [ words.join( ' ' ) ], size: NAME_SIZE, step: 1, rule: `one line at ${ NAME_SIZE } mm` };
 	let best = null;
 	for ( let i = 1; i < words.length; i ++ ) {
@@ -62,18 +64,18 @@ export function layoutPoster( { W, H, pen, name = '', shortName = '', specs = []
 	if ( ! nm && shortName && shortName !== name ) {
 
 		nm = fitName( shortName, lineW, measure.display );
-		if ( nm ) { extra = name.toUpperCase(); nm.step = 4; nm.rule = 'short name; full name moves to the spec line'; }
+		if ( nm ) { extra = name.trim(); nm.step = 4; nm.rule = 'short name; full name moves to the spec line'; }
 
 	}
 	if ( ! nm ) {
 
-		const size = lineW / measure.display( name.toUpperCase() );
+		const size = lineW / measure.display( name.trim() );
 		nm = { lines: [ name.trim() ], size, step: 3, rule: `one line, scaled to ${ size.toFixed( 1 ) } mm` };
 
 	}
-	const lines = wrapSpecs( ( extra ? [ extra ] : [] ).concat( specs.map( s => s.toUpperCase() ) ), sp, lineW, measure.mono );
+	const lines = wrapSpecs( ( extra ? [ extra ] : [] ).concat( specs ), sp, lineW, measure.mono );
 	const foot = H - MARGIN, specLast = foot - sg * 1.3 - 5, specFirst = specLast - ( lines.length - 1 ) * sp * 1.5;
-	const nameLast = lines.length ? specFirst - sp * 0.75 - 6 : specLast, lh = nm.size * 0.98, nameFirst = nameLast - ( nm.lines.length - 1 ) * lh;
+	const nameLast = lines.length ? specFirst - sp * 0.75 - 6 : specLast, lh = nm.size * 1.06, nameFirst = nameLast - ( nm.lines.length - 1 ) * lh;
 	const stripTop = nm.lines.length ? nameFirst - nm.size * 0.73 : lines.length ? specFirst - sp * 0.75 : foot - sg;
 	const rule = stripTop - 8, ixBase = MARGIN + ix * 0.72;
 	return { W, H, lineW, sp, sg, ix, name: nm, specs: lines, foot, specFirst, nameFirst, lh, rule, ixBase, artTop: ixBase + 8, artBot: rule - 8 };
@@ -133,7 +135,7 @@ export function composePoster( poster, fonts, art ) {
 
 	L.name.lines.forEach( ( t, k ) => {
 
-		const commands = outlineCommands( fonts.display, t.toUpperCase(), L.name.size, M, L.nameFirst + k * L.lh );
+		const commands = outlineCommands( fonts.display, t, L.name.size, M, L.nameFirst + k * L.lh );
 		groups.name.d.push( pathData( { commands } ) );
 		groups.name.polys.push( ...flattenCommands( commands, 0.02 ) );
 
@@ -146,8 +148,8 @@ export function composePoster( poster, fonts, art ) {
 	const all = () => Object.values( groups ).flatMap( g => g.polys );
 	// the signature states the sheet's own numbers, counted before it is added
 	const before = plotEstimate( all(), 1 );
-	const signature = poster.signature || `PEN ON PAPER · ${ before.strokes.toLocaleString( 'en-US' ) } STROKES · ${ Math.max( 1, Math.round( before.penDownMm / 1000 ) ) } M OF INK`;
-	text( signature.toUpperCase(), L.sg, M, L.foot );
+	const signature = poster.signature || `Pen on paper · ${ before.strokes.toLocaleString( 'en-US' ) } strokes · ${ Math.max( 1, Math.round( before.penDownMm / 1000 ) ) } m of ink`;
+	text( signature, L.sg, M, L.foot );
 
 	const polys = all();
 	const body = Object.entries( groups ).map( ( [ id, g ] ) => g.d.length ? `  <path id="${ id }" d="${ g.d.join( '' ) }"/>\n` : '' ).join( '' );

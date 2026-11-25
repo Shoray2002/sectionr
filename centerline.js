@@ -20,7 +20,9 @@ export const pathData = ( path ) => path.commands.map( c =>
 // glyph-by-glyph with kerning, bypassing opentype's GSUB feature pipeline
 // (font.getPath crashes on some fonts' ccmp tables, e.g. Space Mono).
 // Returns the raw path commands for a line of text, in the units of fs.
-export function outlineCommands( font, text, fs, x, y ) {
+// snap places each glyph on a whole unit, so when the units are pixels every copy
+// of a character rasterises, and therefore thins, identically.
+export function outlineCommands( font, text, fs, x, y, snap = false ) {
 
 	const scale = fs / font.unitsPerEm, out = [];
 	let prev = null;
@@ -28,7 +30,7 @@ export function outlineCommands( font, text, fs, x, y ) {
 
 		const g = font.charToGlyph( ch );
 		if ( prev ) x += font.getKerningValue( prev, g ) * scale;
-		out.push( ...g.getPath( x, y, fs ).commands );
+		out.push( ...g.getPath( snap ? Math.round( x ) : x, y, fs ).commands );
 		x += g.advanceWidth * scale;
 		prev = g;
 
@@ -227,6 +229,36 @@ export function skeletonize( img, w, h ) {
 const PX_EM = 96; // raster resolution per em — stems stay ≥3px down to ~2mm text
 const cache = new Map(); // previews rebuild per keystroke; skeletons don't change
 
+// Connected patches of ink (8-neighbour), each with its pixels and centre.
+function inkBlobs( img, w, h ) {
+
+	const seen = new Uint8Array( w * h ), out = [];
+	for ( let start = 0; start < img.length; start ++ ) {
+
+		if ( ! img[ start ] || seen[ start ] ) continue;
+		const pixels = [], stack = [ start ];
+		let sx = 0, sy = 0;
+		seen[ start ] = 1;
+		while ( stack.length ) {
+
+			const i = stack.pop(), x = i % w, y = ( i - x ) / w;
+			pixels.push( i ); sx += x; sy += y;
+			for ( let dy = - 1; dy <= 1; dy ++ ) for ( let dx = - 1; dx <= 1; dx ++ ) {
+
+				const nx = x + dx, ny = y + dy, n = ny * w + nx;
+				if ( nx < 0 || ny < 0 || nx >= w || ny >= h || ! img[ n ] || seen[ n ] ) continue;
+				seen[ n ] = 1; stack.push( n );
+
+			}
+
+		}
+		out.push( { pixels, x: sx / pixels.length, y: sy / pixels.length } );
+
+	}
+	return out;
+
+}
+
 // Single-line strokes for text, as polylines [[x, y], ...] in mm relative to the
 // text origin (baseline start). Cached, since previews rebuild per keystroke.
 export function centerlineRuns( font, fontKey, text, fs ) {
@@ -238,9 +270,13 @@ export function centerlineRuns( font, fontKey, text, fs ) {
 	const s = PX_EM / fs; // px per mm
 	const w = Math.ceil( advance( font, text, PX_EM ) ) + 2 * PAD;
 	const h = Math.ceil( PX_EM * 1.5 ) + 2 * PAD;
-	const img = fillContours( flattenCommands( outlineCommands( font, text, PX_EM, PAD, base ), 0.2 ), w, h );
-	const runs = skeletonize( img, w, h )
-		.map( poly => thin( poly.map( ( [ px, py ] ) => [ ( px - PAD ) / s, ( py - base ) / s ] ), 1 / s ) );
+	const img = fillContours( flattenCommands( outlineCommands( font, text, PX_EM, PAD, base, true ), 0.2 ), w, h );
+	const blobs = inkBlobs( img, w, h );
+	const polys = skeletonize( img, w, h );
+	// Thinning can erase a small round blob completely (a full stop, a middle dot).
+	// Any blob left with no skeleton gets a dot back at its centre.
+	for ( const blob of blobs ) if ( ! blob.pixels.some( i => img[ i ] ) ) polys.push( [ [ blob.x, blob.y ], [ blob.x, blob.y ] ] );
+	const runs = polys.map( poly => thin( poly.map( ( [ px, py ] ) => [ ( px - PAD ) / s, ( py - base ) / s ] ), 1 / s ) );
 	if ( cache.size > 300 ) cache.clear(); // ponytail: crude cap beats an LRU here
 	cache.set( key, runs );
 	return runs;

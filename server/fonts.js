@@ -3,7 +3,7 @@
 import * as opentypeNS from "../node_modules/opentype.js/dist/opentype.mjs";
 
 const opentype = opentypeNS.default ?? opentypeNS;
-const FACES = { display: "Archivo:wdth,wght@125,800", mono: "Space+Mono:wght@400" };
+const FACES = { display: "Archivo:wght@800", mono: "IBM+Plex+Mono:wght@400" };
 const dir = `${Deno.env.get("HOME") ?? "."}/.cache/sectionr/fonts`;
 let parsed;
 
@@ -11,7 +11,7 @@ export async function posterFonts() {
   if (parsed) return parsed;
   const out = {};
   for (const [key, query] of Object.entries(FACES)) {
-    const file = `${dir}/${key}.ttf`;
+    const file = `${dir}/${query.replace(/[^A-Za-z0-9]+/g, "-")}.ttf`; // named by face, so changing a face never reuses an old file
     let bytes;
     try {
       bytes = await Deno.readFile(file);

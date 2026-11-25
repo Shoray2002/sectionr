@@ -17,7 +17,8 @@ assert.equal( fitName( 'Indian Space Research Organisation Chandrayaan Lander an
 const fallback = layoutPoster( { W: 297, H: 420, pen: 0.3, name: 'Indian Space Research Organisation Chandrayaan Lander and Rover Mission', shortName: 'Chandrayaan-3', specs: [ 'Landed 2023' ] }, measure );
 assert.equal( fallback.name.step, 4 );
 assert.deepEqual( fallback.name.lines, [ 'Chandrayaan-3' ] );
-assert( fallback.specs.join( ' ' ).startsWith( 'INDIAN SPACE RESEARCH' ), 'full name leads the spec line' );
+assert( fallback.specs.join( ' ' ).startsWith( 'Indian Space Research' ), 'full name leads the spec line' );
+assert.deepEqual( layoutPoster( { W: 297, H: 420, pen: 0.3, name: 'Hubble', specs: [ 'Mirror 2.4 m', 'Orbit 540 km' ] }, measure ).specs, [ 'Mirror 2.4 m · Orbit 540 km' ], 'facts keep the case they were typed in' );
 
 assert.deepEqual( wrapSpecs( [ 'AAAA', 'BBBB', 'CCCC' ], 10, 70, mono ), [ 'AAAA', 'BBBB', 'CCCC' ].reduce( ( o, p ) => { const t = o.at( - 1 ) ? o.at( - 1 ) + ' · ' + p : p; if ( o.length && mono( t ) * 10 <= 70 ) o[ o.length - 1 ] = t; else o.push( p ); return o; }, [] ) );
 

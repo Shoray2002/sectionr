@@ -19,7 +19,7 @@ const TOOLS = [
     description: `Change the design. Give any of: patch (partial design, merged in), view (a preset orientation) or euler (degrees).
 patch fields: modelPath (absolute path to .glb/.gltf/.obj/.stl), quaternion [x,y,z,w], params {${Object.keys(DEFAULT_PARAMS).join(", ")}}, poster {${Object.keys(DEFAULT_POSTER).join(", ")}}.
 Useful params: projectionStyle "outline" | "plotter" | "detailed"; angleThreshold 1-90 (detailed only, higher = fewer edges); strokeWidth = pen width in mm (0.05-2); hiddenGroups = part names to leave out; minLineFrac drops short strokes; smooth > 0 flattens facets.
-poster.sheet is [width, height] in mm of the actual card. poster.specs is a list of three or four short facts. Leave poster.signature blank for the automatic stroke and ink count.
+poster.sheet is [width, height] in mm of the actual card. poster.specs is a list of three or four short facts. Text is drawn exactly as typed: write the name in title case and facts in sentence case ("Mirror 6.5 m"). Leave poster.signature blank for the automatic stroke and ink count.
 Unknown fields are rejected. Returns the full design.`,
     inputSchema: {
       type: "object",

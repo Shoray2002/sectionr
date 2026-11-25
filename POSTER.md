@@ -15,7 +15,7 @@ be driven by an AI agent over MCP. Both work from one **design** document.
     "name": "James Webb Space Telescope",
     "shortName": "James Webb",
     "index": "PS—004",
-    "category": "SPACE 04/05",
+    "category": "Space 04/05",
     "specs": ["Mirror 6.5 m", "Mass 6,161 kg", "Orbit L2", "Launch 25.12.2021"],
     "signature": ""
   }
@@ -68,7 +68,8 @@ app window, and whatever is set up by hand in the app is what `get_design` retur
 
 - **Local only.** The sidecar listens on 127.0.0.1 and rejects requests whose
   `Origin` is not the app itself, so a web page in a browser cannot reach it.
-- **Fonts.** Archivo (expanded, extra bold) and Space Mono are fetched from Google
-  Fonts on first use and cached in `~/.cache/sectionr/fonts`. Both are OFL-licensed.
+- **Fonts.** Archivo (extra bold) and IBM Plex Mono are fetched from Google Fonts on
+  first use and cached in `~/.cache/sectionr/fonts`. Both are OFL-licensed.
+- **Case.** Text is drawn as typed: the name in title case, facts in sentence case.
 - **Hidden edges** are not drawn on posters: one pen, one line weight.
 - **Maps** are not composed by this path yet; they still export from the map tab.

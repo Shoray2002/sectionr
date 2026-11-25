@@ -78,3 +78,12 @@ assert.equal( runs.length, 1, 'one stroke for one stem' );
 const ys = runs[ 0 ].map( p => p[ 1 ] );
 assert( Math.max( ...ys ) - Math.min( ...ys ) > 5, 'the stroke runs the height of the stem' );
 assert( runs[ 0 ].every( p => Math.abs( p[ 0 ] - 1.5 ) < 0.2 ), 'and sits on its centre line' );
+
+// A 2x2 blob of ink thins away to nothing, which used to drop round full stops.
+const block = new Uint8Array( 36 ); for ( const [ x, y ] of [ [ 2, 2 ], [ 3, 2 ], [ 2, 3 ], [ 3, 3 ] ] ) block[ y * 6 + x ] = 1;
+assert.equal( skeletonize( block, 6, 6 ).length, 0, 'the thinning step erases a 2x2 blob' );
+// a glyph that rasterises to exactly that blob must still come out as a dot
+const dotGlyph = { advanceWidth: 300, getPath: ( x, y ) => ( { commands: [ { type: 'M', x: x + 10, y: y - 12 }, { type: 'L', x: x + 12, y: y - 12 }, { type: 'L', x: x + 12, y: y - 10 }, { type: 'L', x: x + 10, y: y - 10 }, { type: 'Z' } ] } ) };
+const dotRuns = centerlineRuns( { unitsPerEm: 1000, getKerningValue: () => 0, charToGlyph: () => dotGlyph }, 'dot', '.', 10 );
+assert.equal( dotRuns.length, 1, 'a full stop survives as one dot' );
+assert.deepEqual( dotRuns[ 0 ][ 0 ], dotRuns[ 0 ][ 1 ], 'drawn as a pen tap' );
