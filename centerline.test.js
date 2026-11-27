@@ -1,6 +1,6 @@
 // node centerline.test.js — pure skeleton parts (canvas rasterising is browser-only)
 import assert from 'node:assert';
-import { skeletonize, outline, fillContours, flattenCommands, centerlineRuns } from './centerline.js';
+import { skeletonize, outline, fillContours, flattenCommands, centerlineRuns, oneStroke, ringed } from './centerline.js';
 
 const bitmap = ( w, h, on ) => {
 
@@ -87,3 +87,28 @@ const dotGlyph = { advanceWidth: 300, getPath: ( x, y ) => ( { commands: [ { typ
 const dotRuns = centerlineRuns( { unitsPerEm: 1000, getKerningValue: () => 0, charToGlyph: () => dotGlyph }, 'dot', '.', 10 );
 assert.equal( dotRuns.length, 1, 'a full stop survives as one dot' );
 assert.deepEqual( dotRuns[ 0 ][ 0 ], dotRuns[ 0 ][ 1 ], 'drawn as a pen tap' );
+
+// a letter is written in one stroke, and shapes come out left to right
+{
+	const stem = Array.from( { length: 11 }, ( _, y ) => [ 0, y ] );                    // top to baseline, passing the branch at y = 3
+	const arch = [ [ 0, 3 ], [ 1, 2 ], [ 2, 2 ], [ 3, 2 ], [ 4, 3 ], [ 5, 4 ], [ 6, 5 ], [ 6, 6 ], [ 6, 7 ], [ 6, 8 ], [ 6, 9 ], [ 6, 10 ] ];
+	const loop = [ [ 30, 0 ], [ 34, 0 ], [ 34, 4 ], [ 30, 4 ], [ 30, 0 ] ], dot = [ [ 20, 5 ], [ 20, 5 ] ];
+	const out = oneStroke( [ loop, arch, dot, stem ] );
+	assert.equal( out.length, 3, 'an n is one stroke, not a stem and an arch' );
+	const [ n, d, o ] = out;
+	assert.deepEqual( [ n[ 0 ], n.at( - 1 ) ], [ [ 0, 0 ], [ 6, 10 ] ], 'starts at the top, ends at the foot of the arch' );
+	const foot = n.findIndex( p => p[ 0 ] === 0 && p[ 1 ] === 10 ), branch = n.findLastIndex( p => p[ 0 ] === 0 && p[ 1 ] === 3 );
+	assert( foot > 0 && branch > foot, 'down the stem, back up over its own ink to the branch, then over the arch' );
+	assert.deepEqual( d, dot );
+	assert.deepEqual( o[ 0 ], o.at( - 1 ), 'a loop closes on itself' );
+}
+
+// the dot inside a zero is ringed by ink; a full stop or an i-dot is not
+{
+	const w = 90, h = 120, at = ( x, y ) => y * w + x;
+	const pixels = [ at( 44, 59 ), at( 45, 59 ), at( 44, 60 ), at( 45, 60 ) ], blob = { pixels, x: 44.5, y: 59.5 };
+	const zero = bitmap( w, h, ( x, y ) => Math.abs( ( ( x - 45 ) / 20 ) ** 2 + ( ( y - 60 ) / 35 ) ** 2 - 1 ) < 0.25 || pixels.includes( at( x, y ) ) );
+	const idot = bitmap( w, h, ( x, y ) => x >= 43 && x <= 46 && y >= 75 || pixels.includes( at( x, y ) ) );
+	assert.equal( ringed( zero, w, h, blob ), true );
+	assert.equal( ringed( idot, w, h, blob ), false );
+}

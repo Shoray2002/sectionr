@@ -5,7 +5,7 @@
 // Approximate by nature: junctions can wobble a fraction of a pen width.
 // Everything here is pure (no canvas), so it runs in the app, in workers and in
 // the sidecar alike.
-import { thin } from './mapsvg.js';
+import { simplifyPoly } from './linework.js';
 
 const f = ( n ) => + n.toFixed( 3 );
 
@@ -230,6 +230,116 @@ const PX_EM = 96; // raster resolution per em — stems stay ≥3px down to ~2mm
 const cache = new Map(); // previews rebuild per keystroke; skeletons don't change
 
 // Connected patches of ink (8-neighbour), each with its pixels and centre.
+// One continuous stroke per connected shape, shapes in order from left to right.
+// The tracer hands back a letter as separate chains in raster order, so a pen would
+// dab at every letter along the line and come back later for the rest, leaving a dot
+// at each touch. Here the chains become a small graph (nodes where chains meet) and
+// each connected shape is walked in one go: an undrawn branch if there is one,
+// straightest first, otherwise back over drawn ink to the nearest unfinished node.
+// A letter costs one pen-down, plus one for a separate dot.
+// ponytail: greedy walk, not the shortest possible retrace; letters are a few edges.
+export function oneStroke( chains ) {
+
+	const key = p => p[ 0 ] + ',' + p[ 1 ];
+	const dir = ( p, q ) => { const d = Math.hypot( q[ 0 ] - p[ 0 ], q[ 1 ] - p[ 1 ] ) || 1; return [ ( q[ 0 ] - p[ 0 ] ) / d, ( q[ 1 ] - p[ 1 ] ) / d ]; };
+	const ends = new Set( chains.flatMap( c => [ key( c[ 0 ] ), key( c.at( - 1 ) ) ] ) );
+	const at = new Map(); // node -> the edges that touch it
+	const edges = [];
+	for ( const c of chains ) {
+
+		// cut a chain wherever another chain ends on it
+		for ( let from = 0, i = 1; i < c.length; i ++ ) {
+
+			if ( i < c.length - 1 && ! ends.has( key( c[ i ] ) ) ) continue;
+			// The pixel chain is a staircase. A pen should get the line it stands for, so each
+			// piece is averaged over five pixels (ends stay put) and then thinned to within
+			// 0.3 px. The directions it leaves each end in are taken from the pixels first.
+			const raw = c.slice( from, i + 1 ), n = raw.length - 1, pts = [];
+			const flat = simplifyPoly( raw.flatMap( ( p, j ) => {
+
+				if ( j === 0 || j === n ) return p;
+				const near = raw.slice( Math.max( 0, j - 2 ), j + 3 );
+				return [ near.reduce( ( t, q ) => t + q[ 0 ], 0 ) / near.length, near.reduce( ( t, q ) => t + q[ 1 ], 0 ) / near.length ];
+
+			} ), 0.3 ** 2 );
+			for ( let k = 0; k < flat.length; k += 2 ) pts.push( [ flat[ k ], flat[ k + 1 ] ] );
+			const e = { pts, a: key( raw[ 0 ] ), b: key( raw[ n ] ), da: dir( raw[ 0 ], raw[ Math.min( 6, n ) ] ), db: dir( raw[ n ], raw[ Math.max( 0, n - 6 ) ] ), used: false };
+			edges.push( e );
+			for ( const n of new Set( [ e.a, e.b ] ) ) { if ( ! at.has( n ) ) at.set( n, [] ); at.get( n ).push( e ); }
+			from = i;
+
+		}
+
+	}
+	const far = ( e, n ) => e.a === n ? e.b : e.a;
+	const from = ( e, n ) => e.a === n ? e.pts : e.pts.slice().reverse(); // the edge's points, leaving node n
+	const seen = new Set(), out = [];
+	for ( const first of at.keys() ) {
+
+		if ( seen.has( first ) ) continue;
+		const nodes = [ first ];
+		seen.add( first );
+		for ( const n of nodes ) for ( const e of at.get( n ) ) { const m = far( e, n ); if ( ! seen.has( m ) ) { seen.add( m ); nodes.push( m ); } }
+		// start where a hand would: at a loose end if there is one, the highest, then the leftmost
+		const xy = n => n.split( ',' ).map( Number ), odd = nodes.filter( n => at.get( n ).reduce( ( t, e ) => t + ( e.a === e.b ? 2 : 1 ), 0 ) % 2 );
+		let u = ( odd.length ? odd : nodes ).reduce( ( a, b ) => { const p = xy( a ), q = xy( b ); return q[ 1 ] < p[ 1 ] || q[ 1 ] === p[ 1 ] && q[ 0 ] < p[ 0 ] ? b : a; } );
+		const walk = [ xy( u ) ];
+		let heading = [ 0, 1 ];
+		const draw = ( e, n ) => { walk.push( ...from( e, n ).slice( 1 ) ); e.used = true; const d = e.a === n ? e.db : e.da; heading = [ - d[ 0 ], - d[ 1 ] ]; return far( e, n ); };
+		for ( let left = new Set( nodes.flatMap( n => at.get( n ) ) ).size; left; ) {
+
+			const open = at.get( u ).filter( e => ! e.used );
+			if ( open.length ) {
+
+				const h = heading, straight = e => { const d = e.a === u ? e.da : e.db; return d[ 0 ] * h[ 0 ] + d[ 1 ] * h[ 1 ]; };
+				u = draw( open.reduce( ( a, b ) => straight( b ) > straight( a ) ? b : a ), u );
+				left --;
+				continue;
+
+			}
+			// nothing new here: go back over drawn ink to the nearest node with a branch left
+			const via = new Map( [ [ u, null ] ] ), queue = [ u ];
+			let goal = null;
+			for ( const n of queue ) {
+
+				if ( at.get( n ).some( e => ! e.used ) ) { goal = n; break; }
+				for ( const e of at.get( n ) ) { const m = far( e, n ); if ( ! via.has( m ) ) { via.set( m, [ e, n ] ); queue.push( m ); } }
+
+			}
+			const path = [];
+			for ( let n = goal; via.get( n ); n = via.get( n )[ 1 ] ) path.unshift( via.get( n ) );
+			for ( const [ e, n ] of path ) u = draw( e, n );
+
+		}
+		out.push( walk );
+
+	}
+	const mid = w => { let lo = Infinity, hi = - Infinity; for ( const p of w ) { lo = Math.min( lo, p[ 0 ] ); hi = Math.max( hi, p[ 0 ] ); } return lo + hi; };
+	return out.map( w => [ mid( w ), w ] ).sort( ( a, b ) => a[ 0 ] - b[ 0 ] ).map( a => a[ 1 ] );
+
+}
+
+// True when a blob has other ink on all four sides: the dot inside a zero. Drawn with a
+// pen it only fills the counter in, so it is left out. Full stops, middle dots and
+// i-dots are open on at least one side and stay.
+export function ringed( img, w, h, blob ) {
+
+	const own = new Set( blob.pixels ), x0 = Math.round( blob.x ), y0 = Math.round( blob.y );
+	return blob.pixels.length < 0.03 * PX_EM * PX_EM && [ [ 1, 0, 0.3 ], [ - 1, 0, 0.3 ], [ 0, 1, 0.45 ], [ 0, - 1, 0.45 ] ].every( ( [ dx, dy, reach ] ) => {
+
+		for ( let k = 1; k <= reach * PX_EM; k ++ ) {
+
+			const x = x0 + dx * k, y = y0 + dy * k, i = y * w + x;
+			if ( x < 0 || y < 0 || x >= w || y >= h ) return false;
+			if ( img[ i ] && ! own.has( i ) ) return true;
+
+		}
+		return false;
+
+	} );
+
+}
+
 function inkBlobs( img, w, h ) {
 
 	const seen = new Uint8Array( w * h ), out = [];
@@ -271,12 +381,14 @@ export function centerlineRuns( font, fontKey, text, fs ) {
 	const w = Math.ceil( advance( font, text, PX_EM ) ) + 2 * PAD;
 	const h = Math.ceil( PX_EM * 1.5 ) + 2 * PAD;
 	const img = fillContours( flattenCommands( outlineCommands( font, text, PX_EM, PAD, base, true ), 0.2 ), w, h );
-	const blobs = inkBlobs( img, w, h );
-	const polys = skeletonize( img, w, h );
+	const blobs = inkBlobs( img, w, h ), filled = img.slice();
+	// the dot inside a zero goes (see ringed), whether thinning kept it as a pixel or erased it
+	const inner = new Set( blobs.filter( b => ringed( filled, w, h, b ) ).flatMap( b => b.pixels ) );
+	const polys = skeletonize( img, w, h ).filter( p => ! inner.has( p[ 0 ][ 1 ] * w + p[ 0 ][ 0 ] ) );
 	// Thinning can erase a small round blob completely (a full stop, a middle dot).
 	// Any blob left with no skeleton gets a dot back at its centre.
-	for ( const blob of blobs ) if ( ! blob.pixels.some( i => img[ i ] ) ) polys.push( [ [ blob.x, blob.y ], [ blob.x, blob.y ] ] );
-	const runs = polys.map( poly => thin( poly.map( ( [ px, py ] ) => [ ( px - PAD ) / s, ( py - base ) / s ] ), 1 / s ) );
+	for ( const blob of blobs ) if ( ! inner.has( blob.pixels[ 0 ] ) && ! blob.pixels.some( i => img[ i ] ) ) polys.push( [ [ blob.x, blob.y ], [ blob.x, blob.y ] ] );
+	const runs = oneStroke( polys ).map( poly => poly.map( ( [ px, py ] ) => [ ( px - PAD ) / s, ( py - base ) / s ] ) );
 	if ( cache.size > 300 ) cache.clear(); // ponytail: crude cap beats an LRU here
 	cache.set( key, runs );
 	return runs;

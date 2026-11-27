@@ -10,7 +10,7 @@ const engine = {
   parts: () => [{ name: "body", tris: 12 }],
   update: (patch) => (design = mergeDesign(design, patch)),
   set: (d) => (design = mergeDesign(defaultDesign(), d, false)),
-  render: () => Promise.resolve({ svg: "<svg/>", design }),
+  render: () => Promise.resolve({ svg: "<svg/>", design, sheet: [100, 200] }),
   summary: () => ({ strokes: 1 }),
   preview: (_, width) => polysToPng([[10, 10, 90, 90]], 100, 200, { width }),
 };

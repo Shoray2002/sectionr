@@ -30,9 +30,11 @@
     #divider { flex: 0 0 6px; cursor: col-resize; background: #2a2a2a; }
     #divider:hover { background: #3f3f3f; }
     #view canvas, #preview canvas { display: block; }
-    #posterImg { display: none; position: absolute; inset: 28px 16px 16px; width: calc(100% - 32px); height: calc(100% - 44px); object-fit: contain; background: inherit; }
+    #posterImg { display: none; position: absolute; inset: 0; width: 100%; height: 100%; box-sizing: border-box; padding: 28px 16px 16px; object-fit: contain; background: inherit; }
     #posterFields input[type=text], #posterFields textarea { width: 100%; margin-top: 6px; }
-    .tag { position: absolute; top: 8px; left: 10px; font-size: 11px; color: #6b7280; pointer-events: none; }
+    #viewList .row { gap: 6px; margin: 4px 0; }
+    #viewList input[type=text] { flex: 1; margin: 0; }
+    .tag { position: absolute; top: 8px; left: 10px; z-index: 1; font-size: 11px; color: #6b7280; pointer-events: none; }
     .loader { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; pointer-events: none; }
     .loader.on { display: flex; }
     .loader::after { content: ''; width: 42px; height: 42px; border: 4px solid rgba(128,128,128,.25); border-top-color: #888; border-radius: 50%; animation: spin .8s linear infinite; }
@@ -49,6 +51,8 @@
     .slider { margin: 10px 0 0; }
     .slider input { width: 100%; margin-top: 6px; accent-color: #e5e7eb; }
     details { margin-top: 10px; }
+    details.sec { margin-top: 20px; }
+    details.sec > summary { margin-bottom: 8px; }
     summary { cursor: pointer; font-size: 11px; text-transform: uppercase; color: #6b7280; letter-spacing: .05em; }
     .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 8px; }
     .grid2 button { margin-top: 0; }
@@ -95,7 +99,7 @@
       <button id="open" class="primary">Open model</button>
       <p class="hint">GLB · GLTF · OBJ · STL</p>
 
-      <h2>Orientation</h2>
+      <details class="sec" id="secOrientation" open><summary>Orientation</summary>
       <div class="grid3">
         <button id="snapTop">Top</button>
         <button id="snapFront">Front</button>
@@ -109,8 +113,16 @@
         <button id="flipY">Flip Y</button>
         <button id="flipZ">Flip Z</button>
       </div>
+      <p class="hint">Slanted, seen from above</p>
+      <div class="grid3" style="grid-template-columns:1fr 1fr">
+        <button data-view="iso-front-left">Front left</button>
+        <button data-view="iso-front-right">Front right</button>
+        <button data-view="iso-back-left">Back left</button>
+        <button data-view="iso-back-right">Back right</button>
+      </div>
+      </details>
 
-      <h2>Projection</h2>
+      <details class="sec" id="secProjection" open><summary>Projection</summary>
       <div class="row"><label for="projectionStyle">Line style</label><select id="projectionStyle">
         <option value="outline">Outline</option>
         <option value="plotter" selected>Plotter</option>
@@ -137,15 +149,17 @@
       </details>
       <div class="check"><input id="autoGenerate" type="checkbox" checked><label for="autoGenerate">Auto-generate after changes</label></div>
       <button id="regenerate">Generate projection</button>
+      </details>
 
       <div id="parts" style="display:none">
-        <h2>Parts</h2>
+        <details class="sec" id="secParts" open><summary>Parts</summary>
         <div class="row" style="margin-top:0"><input id="partsFilter" type="text" placeholder="Filter parts" style="flex:1;margin-right:6px"><button id="partsAll" type="button">All</button><button id="partsNone" type="button">None</button></div>
         <div id="groups" style="max-height:220px;overflow-y:auto"></div>
         <p class="hint">Unticked parts leave the drawing at once; a background re-projection then reveals what they covered.</p>
+        </details>
       </div>
 
-      <h2>Stroke</h2>
+      <details class="sec" id="secStroke" open><summary>Stroke</summary>
       <div class="slider">
         <label for="strokeWidth">Pen width: <span id="widthVal">0.30</span> mm</label>
         <input id="strokeWidth" type="range" min="0.05" max="2" step="0.05" value="0.3">
@@ -169,22 +183,30 @@
           <option value="#15396b">Blueprint blue</option>
         </select>
       </div>
+      </details>
 
-      <h2>Poster</h2>
+      <details class="sec" id="secPoster" open><summary>Poster</summary>
       <div id="posterFields">
         <div class="check"><input id="posterView" type="checkbox"><label for="posterView">Show as poster</label></div>
+        <div class="row"><label>Views</label><button id="addView" type="button">Add current view</button></div>
+        <div id="viewList"></div>
+        <p class="hint" id="viewHint">One view: the orientation on the left. Add views to draw several on one sheet, all at the same scale.</p>
+        <p class="hint" id="viewNames" style="display:none">Each view is its own numbered layer in the SVG (1 Side, 2 Front, then the lettering), so AxiDraw can plot one at a time. Type in a box to rename a view and draw that label under it.</p>
         <div class="row"><label for="sheetPreset">Sheet</label><select id="sheetPreset"></select></div>
+        <div class="row"><label for="orientation">Card</label><select id="orientation"><option value="auto">Whichever fits best</option><option value="portrait">Portrait</option><option value="landscape">Landscape</option></select></div>
         <div class="row"><label for="sheetW">Size (mm)</label><span><input id="sheetW" type="number" min="100" max="1500" style="width:64px"> × <input id="sheetH" type="number" min="100" max="1500" style="width:64px" aria-label="Sheet height"></span></div>
         <input id="posterName" type="text" placeholder="Name, e.g. James Webb Space Telescope" aria-label="Poster name">
         <input id="posterShort" type="text" placeholder="Short name, used if the full one cannot fit" aria-label="Short name">
         <div class="row" style="gap:6px"><input id="posterIndex" type="text" placeholder="PS—004" aria-label="Index"><input id="posterCategory" type="text" placeholder="Space 04/05" aria-label="Category"></div>
         <textarea id="posterSpecs" rows="4" placeholder="One fact per line, e.g. Mirror 6.5 m" aria-label="Facts"></textarea>
       </div>
-      <p class="hint">Measure the card and enter its real size. Text sizes follow the pen width set under Stroke.</p>
+      <p class="hint">Measure the card and enter its real size. Text sizes follow the pen width under Stroke, so set that to the line your pen really draws.</p>
+      </details>
 
-      <h2>Config</h2>
+      <details class="sec" id="secConfig" open><summary>Config</summary>
       <div class="grid2"><button id="saveConfig">Save</button><button id="loadConfig">Load</button></div>
       <p class="hint">Model, orientation and every dial, for the same SVG later.</p>
+      </details>
       </div>
       <div id="footer">
         <div id="output"></div>

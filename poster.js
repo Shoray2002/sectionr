@@ -4,12 +4,13 @@
 //
 // Every distance is millimetres from the edges of the actual sheet. Only the
 // drawing scales, which is what lets one design fit any cut of "A3".
-import { outlineCommands, flattenCommands, pathData, advance, centerlineRuns } from './centerline.js';
+import { outlineCommands, flattenCommands, advance, centerlineRuns } from './centerline.js';
 import { flattenCurves, curvesPath } from './linework.js';
 import { plotEstimate } from './plotter.js';
 
 export const TICK = 10, ARM = 5, MARGIN = 20;
 export const NAME_SIZE = 17, NAME_FLOOR = 11;
+export const VIEW_GAP = 10; // mm between views on a multi-view sheet
 
 // The four-step name rule. em( text ) is the width of text in em of the display
 // face. Returns null when even two scaled lines would drop below the floor.
@@ -38,19 +39,32 @@ export function fitName( name, lineW, em ) {
 
 }
 
-// Facts joined by a middle dot, wrapped greedily to the line width.
+// Facts joined by a middle dot. Wrapped greedily to learn how few lines are needed,
+// then again as narrow as that many lines allow, so no line is left with one stray fact.
 export function wrapSpecs( parts, size, lineW, em ) {
 
-	const out = [];
-	let cur = '';
-	for ( const p of parts ) {
+	const wrap = max => {
 
-		const t = cur ? cur + ' · ' + p : p;
-		if ( cur && em( t ) * size > lineW ) { out.push( cur ); cur = p; } else cur = t;
+		const out = [];
+		let cur = '';
+		for ( const p of parts ) {
+
+			const t = cur ? cur + ' · ' + p : p;
+			if ( cur && em( t ) * size > max ) { out.push( cur ); cur = p; } else cur = t;
+
+		}
+		if ( cur ) out.push( cur );
+		return out;
+
+	};
+	let best = wrap( lineW ), width = lineW;
+	for ( let i = 0; best.length > 1 && i < parts.length; i ++ ) for ( let j = i + 1; j <= parts.length; j ++ ) {
+
+		const w = em( parts.slice( i, j ).join( ' · ' ) ) * size, lines = w < width ? wrap( w ) : [];
+		if ( lines.length === best.length ) { best = lines; width = w; }
 
 	}
-	if ( cur ) out.push( cur );
-	return out;
+	return best;
 
 }
 
@@ -58,8 +72,9 @@ export function wrapSpecs( parts, size, lineW, em ) {
 export function layoutPoster( { W, H, pen, name = '', shortName = '', specs = [] }, measure ) {
 
 	const lineW = W - 2 * MARGIN;
-	// small text keeps capitals about five pen-widths tall so a thick pen does not fill them in
-	const sp = Math.max( 3.2, 7.1 * pen ), sg = Math.max( 2.8, 6.4 * pen ), ix = Math.max( 4, 7.1 * pen );
+	// Small text leaves about a pen-width of clear space inside an e and between the stems
+	// of an m. The first rule (7.1 x pen) left half that, and a marker plot filled them in.
+	const sp = Math.max( 3.4, 9.5 * pen ), sg = Math.max( 3, 8.5 * pen ), ix = Math.max( 4, 9.5 * pen );
 	let nm = fitName( name, lineW, measure.display ), extra = null;
 	if ( ! nm && shortName && shortName !== name ) {
 
@@ -82,26 +97,140 @@ export function layoutPoster( { W, H, pen, name = '', shortName = '', specs = []
 
 }
 
+// Arrange several views at one shared scale, in the order given. Every way of
+// breaking the sequence into rows is tried, and every way into columns; the
+// arrangement that lets the drawing be largest wins. This is what lets one
+// model be offered as a one, two, three or four view sheet with little waste.
+// boxes: [ { w, h } ] in model units. cap: mm kept under each view for a label.
+// Returns { scale (mm per unit), rects: [ { x, y, w, h, labelY } ], rows, groups }.
+export function packViews( boxes, W, H, gap = VIEW_GAP, cap = 0 ) {
+
+	const n = boxes.length;
+	let best = null;
+	for ( let mask = 0; mask < 1 << Math.max( 0, n - 1 ); mask ++ ) {
+
+		const groups = [ [ 0 ] ]; // bit i set = start a new group after view i
+		for ( let i = 1; i < n; i ++ ) { if ( mask >> ( i - 1 ) & 1 ) groups.push( [ i ] ); else groups.at( - 1 ).push( i ); }
+		for ( const rows of [ true, false ] ) {
+
+			// rows: each group runs across and groups stack down. columns: the reverse.
+			let scale = Infinity, cross = 0;
+			for ( const g of groups ) {
+
+				const along = g.reduce( ( t, i ) => t + ( rows ? boxes[ i ].w : boxes[ i ].h ), 0 );
+				scale = Math.min( scale, ( ( rows ? W : H ) - ( g.length - 1 ) * gap - ( rows ? 0 : g.length * cap ) ) / along );
+				cross += Math.max( ...g.map( i => rows ? boxes[ i ].h : boxes[ i ].w ) );
+
+			}
+			scale = Math.min( scale, ( ( rows ? H : W ) - ( groups.length - 1 ) * gap - ( rows ? groups.length * cap : 0 ) ) / cross );
+			if ( scale > 0 && ( ! best || scale > best.scale * ( 1 + 1e-9 ) ) ) best = { scale, groups, rows };
+
+		}
+
+	}
+	if ( ! best ) return { scale: 0, rects: [], rows: true, groups: [] };
+	// centre the block in the box, and each view within its row or column
+	const { scale, groups, rows } = best, rects = [];
+	const size = i => [ boxes[ i ].w * scale, boxes[ i ].h * scale ];
+	const thick = groups.map( g => Math.max( ...g.map( i => size( i )[ rows ? 1 : 0 ] ) ) );
+	let across = ( ( rows ? H : W ) - thick.reduce( ( a, b ) => a + b, 0 ) - ( groups.length - 1 ) * gap - ( rows ? groups.length * cap : 0 ) ) / 2;
+	groups.forEach( ( g, k ) => {
+
+		const run = g.reduce( ( t, i ) => t + size( i )[ rows ? 0 : 1 ], 0 ) + ( g.length - 1 ) * gap + ( rows ? 0 : g.length * cap );
+		let along = ( ( rows ? W : H ) - run ) / 2;
+		for ( const i of g ) {
+
+			const [ w, h ] = size( i );
+			if ( rows ) rects[ i ] = { x: along, y: across + ( thick[ k ] - h ) / 2, w, h, labelY: across + thick[ k ] + cap * 0.8 };
+			else rects[ i ] = { x: across + ( thick[ k ] - w ) / 2, y: along, w, h, labelY: along + h + cap * 0.8 };
+			along += ( rows ? w : h + cap ) + gap;
+
+		}
+		across += thick[ k ] + gap + ( rows ? cap : 0 );
+
+	} );
+	return { scale, rects, rows, groups };
+
+}
+
+// exact bounds of a view's strokes; a rough pass sets the tolerance for the fine one
+function strokeBounds( curves ) {
+
+	let x0 = Infinity, y0 = Infinity, x1 = - Infinity, y1 = - Infinity;
+	const grow = ( x, y ) => { x0 = Math.min( x0, x ); x1 = Math.max( x1, x ); y0 = Math.min( y0, y ); y1 = Math.max( y1, y ); };
+	for ( const path of curves ) for ( const c of path ) for ( const p of c ) grow( p[ 0 ], p[ 1 ] );
+	const tol = Math.max( x1 - x0, y1 - y0 ) / 4000 || 1e-6;
+	x0 = y0 = Infinity; x1 = y1 = - Infinity;
+	for ( const path of curves ) { const p = flattenCurves( path, tol ); for ( let i = 0; i < p.length; i += 2 ) grow( p[ i ], p[ i + 1 ] ); }
+	return { x0, y0, w: x1 - x0 || 1, h: y1 - y0 || 1 };
+
+}
+
 const f = n => + n.toFixed( 3 );
 const flat = run => run.flatMap( p => [ p[ 0 ], p[ 1 ] ] );
+// A pen lands a moment after it is told to, so the first millimetre or so of a stroke
+// can go missing, and a small letter stroke is mostly first millimetre. So lettering
+// never relies on its start: a loop runs on past its own beginning, and an open stroke
+// starts a little way in, runs back to its true start, then draws forward.
+export const LEAD = 1.5; // mm
+export function lead( pts ) {
+
+	const n = pts.length, head = [];
+	let left = LEAD;
+	for ( let i = 2; i < n && left > 0; i += 2 ) {
+
+		const dx = pts[ i ] - pts[ i - 2 ], dy = pts[ i + 1 ] - pts[ i - 1 ], d = Math.hypot( dx, dy );
+		if ( ! d ) continue;
+		const t = Math.min( 1, left / d );
+		head.push( pts[ i - 2 ] + dx * t, pts[ i - 1 ] + dy * t );
+		left -= d;
+
+	}
+	if ( n > 4 && pts[ 0 ] === pts[ n - 2 ] && pts[ 1 ] === pts[ n - 1 ] ) return [ ...pts, ...head ];
+	const back = [];
+	for ( let i = head.length - 2; i >= 0; i -= 2 ) back.push( head[ i ], head[ i + 1 ] );
+	return [ ...back, ...pts ];
+
+}
+
 const polyPath = p => { let d = `M${ f( p[ 0 ] ) } ${ f( p[ 1 ] ) }`; for ( let i = 2; i < p.length; i += 2 ) d += `L${ f( p[ i ] ) } ${ f( p[ i + 1 ] ) }`; return d; };
 
-// poster: { sheet: [ W, H ], pen, name, shortName, index, category, specs: [], signature?, ink? }
+// poster: { sheet: [ a, b ], orientation?, pen, name, shortName, index, category, specs: [], signature?, ink? }
 // fonts:  { display, mono } parsed opentype fonts
-// art:    cleaned stroke paths (arrays of cubics, any units, +y down) or null
-// Returns { svg, polys, stats, layout }. polys are flat [x, y, ...] strokes in mm.
-export function composePoster( poster, fonts, art ) {
+// views:  [ { curves, name?, label?, scale? } ] cleaned stroke paths per view (arrays of
+//         cubics, model units, +y down), in reading order
+// Returns { svg, polys, stats, layout, sheet, arrangement, layers }. polys are flat [x, y, ...] strokes in mm.
+// In the svg each view is its own named layer (a top-level group, as Inkscape and
+// plotter tools read them), followed by one layer holding the lettering. Names are
+// numbered in plotting order: "1 Side", "2 Front", "3 Lettering".
+export function composePoster( poster, fonts, views = [] ) {
 
-	const [ W, H ] = poster.sheet, pen = poster.pen, M = MARGIN, T = TICK, A = ARM;
+	const pen = poster.pen, M = MARGIN, T = TICK, A = ARM;
 	const mono = t => advance( fonts.mono, t, 1 );
-	const L = layoutPoster( { W, H, pen, name: poster.name, shortName: poster.shortName, specs: poster.specs || [] }, { display: t => advance( fonts.display, t, 1 ), mono } );
-	const groups = { art: { d: [], polys: [] }, frame: { d: [], polys: [] }, name: { d: [], polys: [] }, text: { d: [], polys: [] } };
-	const line = ( g, ...pts ) => { g.polys.push( pts ); g.d.push( polyPath( pts ) ); };
-	const text = ( t, size, x, y, alignRight ) => {
+	const drawn = views.filter( v => v.curves && v.curves.length ).map( v => ( { ...v, ...strokeBounds( v.curves ), k: v.scale ?? 1 } ) );
+	const boxes = drawn.map( v => ( { w: v.w * v.k, h: v.h * v.k } ) ), labelled = drawn.some( v => v.label );
+
+	// Which way round the card goes. 'auto' lays the sheet both ways and keeps the
+	// one where the drawing comes out larger; with no orientation the sheet is used as given.
+	const [ a, b ] = poster.sheet, short = Math.min( a, b ), long = Math.max( a, b );
+	const sheets = poster.orientation === 'auto' ? [ [ short, long ], [ long, short ] ] : poster.orientation === 'portrait' ? [ [ short, long ] ] : poster.orientation === 'landscape' ? [ [ long, short ] ] : [ [ a, b ] ];
+	let L, pack;
+	for ( const [ w, h ] of sheets ) {
+
+		const l = layoutPoster( { W: w, H: h, pen, name: poster.name, shortName: poster.shortName, specs: poster.specs || [] }, { display: t => advance( fonts.display, t, 1 ), mono } );
+		const p = packViews( boxes, l.lineW, l.artBot - l.artTop, VIEW_GAP, labelled ? l.sg + 4 : 0 );
+		if ( ! L || p.scale > pack.scale ) { L = l; pack = p; }
+
+	}
+	const W = L.W, H = L.H;
+	const groups = { frame: { d: [], polys: [] }, name: { d: [], polys: [] }, text: { d: [], polys: [] } }, layers = [];
+	const stroke = ( g, pts ) => { pts = lead( pts ); g.polys.push( pts ); g.d.push( polyPath( pts ) ); };
+	const line = ( g, ...pts ) => stroke( g, pts );
+	const text = ( t, size, x, y, alignRight, g = groups.text ) => {
 
 		if ( ! t ) return;
 		const x0 = alignRight ? x - mono( t ) * size : x;
-		for ( const run of centerlineRuns( fonts.mono, 'poster-mono', t, size ) ) line( groups.text, ...run.flatMap( p => [ p[ 0 ] + x0, p[ 1 ] + y ] ) );
+		for ( const run of centerlineRuns( fonts.mono, 'poster-mono', t, size ) ) line( g, ...run.flatMap( p => [ p[ 0 ] + x0, p[ 1 ] + y ] ) );
 
 	};
 
@@ -112,32 +241,26 @@ export function composePoster( poster, fonts, art ) {
 	line( groups.frame, T + A, H - T, T, H - T, T, H - T - A );
 	line( groups.frame, M, L.rule, W - M, L.rule );
 
-	if ( art && art.length ) {
+	drawn.forEach( ( v, n ) => {
 
-		// two passes: a rough box from control points sets the tolerance for the exact one
-		let x0 = Infinity, y0 = Infinity, x1 = - Infinity, y1 = - Infinity;
-		const grow = ( x, y ) => { x0 = Math.min( x0, x ); x1 = Math.max( x1, x ); y0 = Math.min( y0, y ); y1 = Math.max( y1, y ); };
-		for ( const path of art ) for ( const c of path ) for ( const p of c ) grow( p[ 0 ], p[ 1 ] );
-		const tol = Math.max( x1 - x0, y1 - y0 ) / 4000 || 1e-6;
-		x0 = y0 = Infinity; x1 = y1 = - Infinity;
-		for ( const path of art ) { const p = flattenCurves( path, tol ); for ( let i = 0; i < p.length; i += 2 ) grow( p[ i ], p[ i + 1 ] ); }
-		const s = Math.min( L.lineW / ( x1 - x0 || 1 ), ( L.artBot - L.artTop ) / ( y1 - y0 || 1 ) );
-		const ox = W / 2 - ( x0 + x1 ) / 2 * s, oy = ( L.artTop + L.artBot ) / 2 - ( y0 + y1 ) / 2 * s;
+		const g = { name: v.name || v.label || 'View', d: [], polys: [] }; // the layer number tells unnamed views apart
+		layers.push( g );
+		const r = pack.rects[ n ], k = pack.scale * v.k, ox = M + r.x - v.x0 * k, oy = L.artTop + r.y - v.y0 * k;
 		// keep shared point objects shared: curvesPath recognises straight cubics by identity
 		const moved = new Map();
-		const move = p => { let q = moved.get( p ); if ( ! q ) moved.set( p, q = [ p[ 0 ] * s + ox, p[ 1 ] * s + oy ] ); return q; };
-		const placed = art.map( path => path.map( c => c.map( move ) ) );
-		groups.art.d.push( curvesPath( placed, 0, 0 ) );
-		for ( const path of placed ) groups.art.polys.push( flattenCurves( path, 0.02 ) );
-		L.artScale = s;
+		const move = p => { let q = moved.get( p ); if ( ! q ) moved.set( p, q = [ p[ 0 ] * k + ox, p[ 1 ] * k + oy ] ); return q; };
+		const placed = v.curves.map( path => path.map( c => c.map( move ) ) );
+		g.d.push( curvesPath( placed, 0, 0 ) );
+		for ( const path of placed ) g.polys.push( flattenCurves( path, 0.02 ) );
+		text( v.label, L.sg, M + r.x, L.artTop + r.labelY, false, g ); // a label travels with its view
 
-	}
+	} );
+	L.artScale = pack.scale;
 
 	L.name.lines.forEach( ( t, k ) => {
 
 		const commands = outlineCommands( fonts.display, t, L.name.size, M, L.nameFirst + k * L.lh );
-		groups.name.d.push( pathData( { commands } ) );
-		groups.name.polys.push( ...flattenCommands( commands, 0.02 ) );
+		for ( const contour of flattenCommands( commands, 0.02 ) ) stroke( groups.name, contour );
 
 	} );
 	text( poster.index, L.ix, M, L.ixBase );
@@ -145,15 +268,21 @@ export function composePoster( poster, fonts, art ) {
 	L.specs.forEach( ( t, k ) => text( t, L.sp, M, L.specFirst + k * L.sp * 1.5 ) );
 	text( 'plotted.shop', L.sp * 1.1, W - M, L.foot, true );
 
-	const all = () => Object.values( groups ).flatMap( g => g.polys );
+	const all = () => [ ...layers, ...Object.values( groups ) ].flatMap( g => g.polys );
 	// the signature states the sheet's own numbers, counted before it is added
 	const before = plotEstimate( all(), 1 );
 	const signature = poster.signature || `Pen on paper · ${ before.strokes.toLocaleString( 'en-US' ) } strokes · ${ Math.max( 1, Math.round( before.penDownMm / 1000 ) ) } m of ink`;
-	text( signature, L.sg, M, L.foot );
+	// the signature shares its line with the mark; a long one shrinks rather than run into it
+	text( signature, Math.min( L.sg, ( L.lineW - mono( 'plotted.shop' ) * L.sp * 1.1 - 8 ) / mono( signature ) ), M, L.foot );
 
 	const polys = all();
-	const body = Object.entries( groups ).map( ( [ id, g ] ) => g.d.length ? `  <path id="${ id }" d="${ g.d.join( '' ) }"/>\n` : '' ).join( '' );
-	const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${ f( W ) }mm" height="${ f( H ) }mm" viewBox="0 0 ${ f( W ) } ${ f( H ) }" fill="none" stroke="${ poster.ink || '#ffffff' }" stroke-width="${ pen }" stroke-linecap="round" stroke-linejoin="round">\n${ body }</svg>\n`;
-	return { svg, polys, stats: plotEstimate( polys, 1 ), layout: L, signature };
+	const esc = s => s.replace( /[&<>"]/g, c => `&#${ c.charCodeAt( 0 ) };` );
+	const layer = ( id, label, inner ) => `  <g id="${ id }" inkscape:groupmode="layer" inkscape:label="${ esc( label ) }">\n${ inner }  </g>\n`;
+	// layer names start with a number: AxiDraw plots a single layer by that number, lowest first
+	const labels = [ ...layers.map( g => g.name ), 'Lettering' ].map( ( t, n ) => `${ n + 1 } ${ t }` );
+	const body = layers.map( ( g, n ) => layer( `view-${ n + 1 }`, labels[ n ], `    <path d="${ g.d.join( '' ) }"/>\n` ) ).join( '' )
+		+ layer( 'lettering', labels.at( - 1 ), Object.entries( groups ).map( ( [ id, g ] ) => g.d.length ? `    <path id="${ id }" d="${ g.d.join( '' ) }"/>\n` : '' ).join( '' ) );
+	const svg = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="${ f( W ) }mm" height="${ f( H ) }mm" viewBox="0 0 ${ f( W ) } ${ f( H ) }" fill="none" stroke="${ poster.ink || '#ffffff' }" stroke-width="${ pen }" stroke-linecap="round" stroke-linejoin="round">\n${ body }</svg>\n`;
+	return { svg, polys, stats: plotEstimate( polys, 1 ), layout: L, signature, sheet: [ W, H ], arrangement: { by: pack.rows ? 'rows' : 'columns', groups: pack.groups.map( g => g.length ) }, layers: labels };
 
 }

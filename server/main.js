@@ -65,7 +65,7 @@ let fullRes = null;   // currently loaded full-resolution Object3D (pivot Group)
 let projCache = null; // cached projection input: { budget, smooth, pivot }
 const parallelEdges = new ParallelEdges();
 let loadedPath = null;     // file behind fullRes
-let lastProjection = null; // { key, vis, hid, parts } of the most recent projection
+const projections = new Map(); // key -> { key, vis, hid, parts }; a multi-view sheet needs several at once
 // The loaded model and workers belong to one operation at a time. Requests from
 // the app and from MCP clients queue here instead of colliding.
 let modelLock = Promise.resolve();
@@ -338,7 +338,7 @@ async function loadModel(path) {
   projCache = null;
   fullRes = pivot;
   loadedPath = path;
-  lastProjection = null;
+  projections.clear();
   const tris = triangleCount(fullRes);
   const proxy = await buildProxy(fullRes);
   log(`loaded ${path} — ${tris.toLocaleString()} tris, proxy ${proxy.index.count / 3 | 0} tris (${(performance.now() - t0).toFixed(0)}ms)`);
@@ -352,15 +352,20 @@ function modelGroups() {
 }
 
 // The app and the engine often ask for the same projection back to back (the app
-// redraws after an MCP change), so the last one is kept.
+// redraws after an MCP change), and a multi-view sheet reuses its views when only
+// the text changes, so the most recent few are kept.
 async function projectCached(body) {
   const key = JSON.stringify([loadedPath, (body.quaternion ?? [0, 0, 0, 1]).map((n) => +n.toFixed(9)), body.projectionStyle ?? "detailed", body.angleThreshold ?? 50,
     !!body.includeIntersectionEdges, !!body.visibilityCull, body.simplifyBudget || 0, body.smooth | 0, [...(body.hiddenGroups ?? [])].sort()]);
-  if (lastProjection?.key === key) return lastProjection;
+  const hit = projections.get(key);
+  if (hit) return hit;
   const t0 = performance.now();
   const { vis, hid, parts } = await project(body.quaternion ?? [0, 0, 0, 1], body);
   log(`projected — ${vis.length / 6 | 0} vis + ${hid.length / 6 | 0} hidden segs (${(performance.now() - t0).toFixed(0)}ms)`);
-  return (lastProjection = { key, vis, hid, parts });
+  if (projections.size >= 8) projections.delete(projections.keys().next().value);
+  const kept = { key, vis, hid, parts };
+  projections.set(key, kept);
+  return kept;
 }
 
 async function runModel(fn) {

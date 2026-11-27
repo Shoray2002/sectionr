@@ -29,7 +29,7 @@ import { open, save } from '@tauri-apps/plugin-dialog';
 import { invoke } from '@tauri-apps/api/core';
 import { plotEstimate, formatDuration } from './plotter.js';
 import { curvesPath } from './linework.js';
-import { DEFAULT_PARAMS, DEFAULT_POSTER, SHEETS } from './design.js';
+import { DEFAULT_PARAMS, DEFAULT_POSTER, SHEETS, VIEWS, viewName } from './design.js';
 import LineworkWorker from './linework.worker.js?worker&inline'; // inlined: no worker fetch through the app's custom URL scheme
 
 const API = 'http://127.0.0.1:8787';
@@ -42,6 +42,7 @@ const PROJ_SWAP = new Quaternion().setFromAxisAngle( new Vector3( 1, 0, 0 ), - M
 
 const params = structuredClone( DEFAULT_PARAMS ); // projection, pen and colours (see design.js)
 const poster = structuredClone( DEFAULT_POSTER ); // sheet, name and facts
+let views = []; // orientations drawn on the poster; empty = the one in the 3D view
 let groups = []; // [{ name, tris }] of the loaded model
 
 let needsRender = false, previewNeedsRender = false;
@@ -55,7 +56,7 @@ let view, preview, outputContainer;
 
 init();
 // dev-only hooks so the section tab can be driven from a plain browser (no Tauri dialogs)
-if ( import.meta.env.DEV ) window.sectionr = { loadModelFromPath, generate, params, poster, group: () => group, rebuildLines, applyDesign, currentDesign };
+if ( import.meta.env.DEV ) window.sectionr = { loadModelFromPath, generate, params, poster, views: () => views, group: () => group, rebuildLines, applyDesign, currentDesign };
 
 function init() {
 
@@ -176,6 +177,8 @@ function syncUI() {
 	renderGroups();
 	preview.style.background = params.previewBg;
 	$( 'sheetW' ).value = poster.sheet[ 0 ]; $( 'sheetH' ).value = poster.sheet[ 1 ];
+	$( 'orientation' ).value = poster.orientation;
+	renderViews();
 	$( 'sheetPreset' ).value = Object.values( SHEETS ).some( s => s.join() === poster.sheet.join() ) ? poster.sheet.join( ',' ) : '';
 	$( 'posterName' ).value = poster.name; $( 'posterShort' ).value = poster.shortName;
 	$( 'posterIndex' ).value = poster.index; $( 'posterCategory' ).value = poster.category;
@@ -268,6 +271,14 @@ function bindUI() {
 	$( 'snapLeft' ).addEventListener( 'click', snap( () => group.quaternion.setFromAxisAngle( AY, Math.PI / 2 ) ) );
 	$( 'snapTop' ).addEventListener( 'click', snap( () => group.quaternion.setFromAxisAngle( AX, Math.PI / 2 ) ) );
 	$( 'snapDown' ).addEventListener( 'click', snap( () => group.quaternion.setFromAxisAngle( AX, - Math.PI / 2 ) ) );
+	for ( const b of document.querySelectorAll( '[data-view]' ) ) b.addEventListener( 'click', snap( () => group.quaternion.fromArray( VIEWS[ b.dataset.view ] ) ) );
+	// sidebar sections fold away, and stay folded next time
+	for ( const d of document.querySelectorAll( 'details.sec' ) ) {
+
+		d.open = localStorage.getItem( d.id ) !== 'closed';
+		d.addEventListener( 'toggle', () => localStorage.setItem( d.id, d.open ? 'open' : 'closed' ) );
+
+	}
 	const flip = ( axis ) => snap( () => group.quaternion.premultiply( _q.setFromAxisAngle( axis, Math.PI ) ) );
 	$( 'flipX' ).addEventListener( 'click', flip( AX ) );
 	$( 'flipY' ).addEventListener( 'click', flip( AY ) );
@@ -283,6 +294,8 @@ function bindUI() {
 	for ( const [ id, key ] of [ [ 'posterName', 'name' ], [ 'posterShort', 'shortName' ], [ 'posterIndex', 'index' ], [ 'posterCategory', 'category' ] ] ) $( id ).addEventListener( 'input', ( e ) => { poster[ key ] = e.target.value; posterChanged(); } );
 	$( 'posterSpecs' ).addEventListener( 'input', ( e ) => { poster.specs = e.target.value.split( '\n' ).map( l => l.trim() ).filter( Boolean ); posterChanged(); } );
 	$( 'posterView' ).addEventListener( 'change', refreshPoster );
+	$( 'orientation' ).addEventListener( 'change', ( e ) => { poster.orientation = e.target.value; posterChanged(); } );
+	$( 'addView' ).addEventListener( 'click', () => { if ( ! model || views.length >= 6 ) return; views.push( { quaternion: group.quaternion.toArray(), label: '', scale: 1 } ); renderViews(); posterChanged(); } );
 	followDesign();
 	$( 'partsFilter' ).addEventListener( 'input', renderGroups );
 	// All / None act on the parts currently listed (so a filter scopes them)
@@ -422,6 +435,7 @@ async function loadModelFromPath( path, project = true ) {
 		rawVis = rawHid = null;
 		modelPath = path;
 		params.hiddenGroups = [];
+		views = [];
 		groups = await ( await fetch( `${ API }/groups` ) ).json();
 		renderGroups();
 		if ( project ) scheduleGenerate();
@@ -484,7 +498,7 @@ async function loadConfig() {
 
 function currentDesign() {
 
-	return { modelPath, quaternion: group.quaternion.toArray(), params, poster };
+	return { modelPath, quaternion: group.quaternion.toArray(), views, params, poster };
 
 }
 
@@ -500,6 +514,7 @@ async function applyDesign( d ) {
 		if ( d.modelPath && d.modelPath !== modelPath && ! await loadModelFromPath( d.modelPath, false ) ) return; // resets group.quaternion to identity
 		Object.assign( params, d.params || {} );
 		Object.assign( poster, d.poster || {} );
+		views = structuredClone( d.views || [] );
 		syncUI();
 		if ( d.quaternion && model ) group.quaternion.fromArray( d.quaternion );
 		needsRender = true;
@@ -531,6 +546,28 @@ function followDesign() {
 
 }
 
+// The views drawn on the poster: a label, a button to look from that view again,
+// and a button to drop it. With none listed the poster shows the 3D view's orientation.
+function renderViews() {
+
+	$( 'viewHint' ).style.display = views.length ? 'none' : '';
+	$( 'viewNames' ).style.display = views.length ? '' : 'none';
+	$( 'viewList' ).replaceChildren( ...views.map( ( v, i ) => {
+
+		const row = document.createElement( 'div' ), label = document.createElement( 'input' ), show = document.createElement( 'button' ), drop = document.createElement( 'button' );
+		row.className = 'row';
+		label.type = 'text'; label.value = v.label; label.placeholder = viewName( v.quaternion ) || `View ${ i + 1 }`; label.setAttribute( 'aria-label', `View ${ i + 1 } name` );
+		label.addEventListener( 'input', () => { v.label = label.value; pushDesign(); refreshPoster(); } );
+		show.type = drop.type = 'button'; show.textContent = 'Show'; drop.textContent = 'Remove';
+		show.addEventListener( 'click', () => { group.quaternion.fromArray( v.quaternion ); needsRender = true; scheduleGenerate(); } );
+		drop.addEventListener( 'click', () => { views.splice( i, 1 ); renderViews(); pushDesign(); refreshPoster(); } );
+		row.append( label, show, drop );
+		return row;
+
+	} ) );
+
+}
+
 // --- poster view: the sidecar composes the sheet (drawing + name, facts, ticks) ---
 
 let posterTimer, posterSvg = null, posterSeq = 0;
@@ -551,7 +588,7 @@ function refreshPoster() {
 			posterSvg = svg;
 			URL.revokeObjectURL( $( 'posterImg' ).src );
 			$( 'posterImg' ).src = URL.createObjectURL( new Blob( [ svg ], { type: 'image/svg+xml' } ) );
-			outputContainer.innerText = `Poster ${ summary.sheetMm.join( ' × ' ) } mm · ${ summary.strokes.toLocaleString() } strokes · ${ summary.inkMetres } m ink · ~${ summary.estimatedPlotTime } · name: ${ summary.name.rule }`;
+			outputContainer.innerText = `Poster ${ summary.sheetMm.join( ' × ' ) } mm, ${ summary.views } ${ summary.views > 1 ? 'views' : 'view' } · ${ summary.strokes.toLocaleString() } strokes · ${ summary.inkMetres } m ink · ~${ summary.estimatedPlotTime } · name: ${ summary.name.rule }`;
 			$( 'downloadSVG' ).disabled = false;
 
 		} catch ( e ) {
