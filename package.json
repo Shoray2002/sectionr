@@ -11,7 +11,8 @@
     "preview": "vite preview",
     "postinstall": "patch-package",
     "tauri": "tauri",
-    "build:dmg": "scripts/build-dmg.sh"
+    "build:dmg": "scripts/build-dmg.sh",
+    "trace": "node scripts/trace-image.js"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.11.1",

@@ -89,6 +89,22 @@ deno run -A server/parallel-edges.test.js
 See [SVG-CLEANUP.md](SVG-CLEANUP.md) for the export cleanup pass and the command
 to clean existing Sectionr SVGs.
 
+## Tracing a drawing
+
+Photographed or scanned ink drawings do not need a 3D model:
+
+```sh
+npm run trace -- drawing.png drawing.svg
+```
+
+The script thresholds the ink against the local paper brightness (uneven
+lighting is fine), thins it to a centerline skeleton, traces that into strokes,
+and adds parallel passes wherever the ink is wider than the pen so heavy lines
+keep their weight. It then runs the same cleanup and ordering as the app and
+prints the plot estimate. `WEIGHT=0` gives a single-pass drawing (far fewer
+strokes, uniform line); `PEN`, `SIDE`, `INK` and `GAP` are documented at the top
+of `scripts/trace-image.js`. Input is an 8-bit PNG.
+
 ## Performance notes
 
 The sidecar projects on the GPU (WebGPU) with edge extraction spread over worker
