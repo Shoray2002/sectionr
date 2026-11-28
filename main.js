@@ -546,22 +546,27 @@ function followDesign() {
 
 }
 
-// The views drawn on the poster: a label, a button to look from that view again,
-// and a button to drop it. With none listed the poster shows the 3D view's orientation.
+// The views drawn on the poster: a label, buttons to move it up or down the order,
+// one to look from that view again, and one to drop it. With none listed the poster shows the 3D view's orientation.
 function renderViews() {
 
 	$( 'viewHint' ).style.display = views.length ? 'none' : '';
 	$( 'viewNames' ).style.display = views.length ? '' : 'none';
 	$( 'viewList' ).replaceChildren( ...views.map( ( v, i ) => {
 
-		const row = document.createElement( 'div' ), label = document.createElement( 'input' ), show = document.createElement( 'button' ), drop = document.createElement( 'button' );
+		const row = document.createElement( 'div' ), label = document.createElement( 'input' );
+		const [ up, down, show, drop ] = [ '↑', '↓', 'Show', '✕' ].map( t => { const b = document.createElement( 'button' ); b.type = 'button'; b.textContent = t; return b; } );
 		row.className = 'row';
 		label.type = 'text'; label.value = v.label; label.placeholder = viewName( v.quaternion ) || `View ${ i + 1 }`; label.setAttribute( 'aria-label', `View ${ i + 1 } name` );
 		label.addEventListener( 'input', () => { v.label = label.value; pushDesign(); refreshPoster(); } );
-		show.type = drop.type = 'button'; show.textContent = 'Show'; drop.textContent = 'Remove';
 		show.addEventListener( 'click', () => { group.quaternion.fromArray( v.quaternion ); needsRender = true; scheduleGenerate(); } );
 		drop.addEventListener( 'click', () => { views.splice( i, 1 ); renderViews(); pushDesign(); refreshPoster(); } );
-		row.append( label, show, drop );
+		// the order of the list is the order on the sheet, so a view can be moved up or down
+		const move = to => () => { views.splice( to, 0, views.splice( i, 1 )[ 0 ] ); renderViews(); pushDesign(); refreshPoster(); };
+		up.title = 'Move up'; up.setAttribute( 'aria-label', `Move view ${ i + 1 } up` ); up.disabled = i === 0; up.addEventListener( 'click', move( i - 1 ) );
+		down.title = 'Move down'; down.setAttribute( 'aria-label', `Move view ${ i + 1 } down` ); down.disabled = i === views.length - 1; down.addEventListener( 'click', move( i + 1 ) );
+		drop.title = 'Remove'; drop.setAttribute( 'aria-label', `Remove view ${ i + 1 }` );
+		row.append( label, up, down, show, drop );
 		return row;
 
 	} ) );

@@ -49,7 +49,8 @@ Each row has twin lines 0.3 to 0.8 mm apart. The pen's width is the last row whe
 they read as one line. Each letter is written in
 one stroke, left to right.
 
-**Add current view** captures the orientation in the 3D view. The Orientation
+**Add current view** captures the orientation in the 3D view. The arrows on a view's
+row move it up or down; the order of the list is the order on the sheet. The Orientation
 section has the six flat views and four slanted ones (front left, front right,
 back left, back right, seen from above); any orientation you drag to works too.
 
