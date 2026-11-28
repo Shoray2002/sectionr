@@ -173,6 +173,7 @@ const flat = run => run.flatMap( p => [ p[ 0 ], p[ 1 ] ] );
 // never relies on its start: a loop runs on past its own beginning, and an open stroke
 // starts a little way in, runs back to its true start, then draws forward.
 export const LEAD = 1.5; // mm
+export const PAUSE = '! Check the four corners, then Resume';
 export function lead( pts ) {
 
 	const n = pts.length, head = [];
@@ -201,8 +202,9 @@ const polyPath = p => { let d = `M${ f( p[ 0 ] ) } ${ f( p[ 1 ] ) }`; for ( let 
 //         cubics, model units, +y down), in reading order
 // Returns { svg, polys, stats, layout, sheet, arrangement, layers }. polys are flat [x, y, ...] strokes in mm.
 // In the svg each view is its own named layer (a top-level group, as Inkscape and
-// plotter tools read them), followed by one layer holding the lettering. Names are
-// numbered in plotting order: "1 Side", "2 Front", "3 Lettering".
+// plotter tools read them). Names are numbered in plotting order: "1 Corners" (the four
+// ticks, a check that the pen reaches every corner), a pause, "2 Side", "3 Front",
+// and last "4 Lettering".
 export function composePoster( poster, fonts, views = [] ) {
 
 	const pen = poster.pen, M = MARGIN, T = TICK, A = ARM;
@@ -223,7 +225,7 @@ export function composePoster( poster, fonts, views = [] ) {
 
 	}
 	const W = L.W, H = L.H;
-	const groups = { frame: { d: [], polys: [] }, name: { d: [], polys: [] }, text: { d: [], polys: [] } }, layers = [];
+	const corners = { d: [], polys: [] }, groups = { rule: { d: [], polys: [] }, name: { d: [], polys: [] }, text: { d: [], polys: [] } }, layers = [];
 	const stroke = ( g, pts ) => { pts = lead( pts ); g.polys.push( pts ); g.d.push( polyPath( pts ) ); };
 	const line = ( g, ...pts ) => stroke( g, pts );
 	const text = ( t, size, x, y, alignRight, g = groups.text ) => {
@@ -235,11 +237,14 @@ export function composePoster( poster, fonts, views = [] ) {
 	};
 
 	// corner ticks sit outside the content, like crop marks; one rule heads the label strip
-	line( groups.frame, T, T + A, T, T, T + A, T );
-	line( groups.frame, W - T - A, T, W - T, T, W - T, T + A );
-	line( groups.frame, W - T, H - T - A, W - T, H - T, W - T - A, H - T );
-	line( groups.frame, T + A, H - T, T, H - T, T, H - T - A );
-	line( groups.frame, M, L.rule, W - M, L.rule );
+	// The ticks are plotted first, as a check: they touch all four corners of the sheet, so
+	// a pen that is not reaching the paper somewhere shows up before the drawing starts.
+	// They end at the top left, by the plotter's home, so the arm is clear of the sheet.
+	line( corners, W - T - A, T, W - T, T, W - T, T + A );
+	line( corners, W - T, H - T - A, W - T, H - T, W - T - A, H - T );
+	line( corners, T + A, H - T, T, H - T, T, H - T - A );
+	line( corners, T, T + A, T, T, T + A, T );
+	line( groups.rule, M, L.rule, W - M, L.rule );
 
 	drawn.forEach( ( v, n ) => {
 
@@ -268,7 +273,7 @@ export function composePoster( poster, fonts, views = [] ) {
 	L.specs.forEach( ( t, k ) => text( t, L.sp, M, L.specFirst + k * L.sp * 1.5 ) );
 	text( 'plotted.shop', L.sp * 1.1, W - M, L.foot, true );
 
-	const all = () => [ ...layers, ...Object.values( groups ) ].flatMap( g => g.polys );
+	const all = () => [ corners, ...layers, ...Object.values( groups ) ].flatMap( g => g.polys );
 	// the signature states the sheet's own numbers, counted before it is added
 	const before = plotEstimate( all(), 1 );
 	const signature = poster.signature || `Pen on paper · ${ before.strokes.toLocaleString( 'en-US' ) } strokes · ${ Math.max( 1, Math.round( before.penDownMm / 1000 ) ) } m of ink`;
@@ -278,11 +283,40 @@ export function composePoster( poster, fonts, views = [] ) {
 	const polys = all();
 	const esc = s => s.replace( /[&<>"]/g, c => `&#${ c.charCodeAt( 0 ) };` );
 	const layer = ( id, label, inner ) => `  <g id="${ id }" inkscape:groupmode="layer" inkscape:label="${ esc( label ) }">\n${ inner }  </g>\n`;
-	// layer names start with a number: AxiDraw plots a single layer by that number, lowest first
-	const labels = [ ...layers.map( g => g.name ), 'Lettering' ].map( ( t, n ) => `${ n + 1 } ${ t }` );
-	const body = layers.map( ( g, n ) => layer( `view-${ n + 1 }`, labels[ n ], `    <path d="${ g.d.join( '' ) }"/>\n` ) ).join( '' )
+	// Layer names start with a number: AxiDraw plots a single layer by that number. A name
+	// that starts with "!" and has no number makes AxiDraw pause there in a full plot (pen
+	// up, to be resumed), and is passed over when one layer is plotted by number.
+	const labels = [ 'Corners', ...layers.map( g => g.name ), 'Lettering' ].map( ( t, n ) => `${ n + 1 } ${ t }` );
+	labels.splice( 1, 0, PAUSE );
+	const body = layer( 'corners', labels[ 0 ], `    <path d="${ corners.d.join( '' ) }"/>\n` ) + layer( 'pause', PAUSE, '' )
+		+ layers.map( ( g, n ) => layer( `view-${ n + 1 }`, labels[ n + 2 ], `    <path d="${ g.d.join( '' ) }"/>\n` ) ).join( '' )
 		+ layer( 'lettering', labels.at( - 1 ), Object.entries( groups ).map( ( [ id, g ] ) => g.d.length ? `    <path id="${ id }" d="${ g.d.join( '' ) }"/>\n` : '' ).join( '' ) );
 	const svg = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="${ f( W ) }mm" height="${ f( H ) }mm" viewBox="0 0 ${ f( W ) } ${ f( H ) }" fill="none" stroke="${ poster.ink || '#ffffff' }" stroke-width="${ pen }" stroke-linecap="round" stroke-linejoin="round">\n${ body }</svg>\n`;
 	return { svg, polys, stats: plotEstimate( polys, 1 ), layout: L, signature, sheet: [ W, H ], arrangement: { by: pack.rows ? 'rows' : 'columns', groups: pack.groups.map( g => g.length ) }, layers: labels };
+
+}
+
+// A card to plot once for each kind of pen, on an offcut of the real stock, to find
+// the width to enter as the pen width. Each row is one width: twin lines that far
+// apart, then lettering at the size that width gets. A pen's width is the first row
+// where paper shows between the twin lines; the lettering beside it shows whether
+// text at that setting reads cleanly. Returns { svg, polys, sheet }, in mm.
+export const PEN_TEST = { widths: [ 0.3, 0.4, 0.5, 0.6, 0.7, 0.8 ], sheet: [ 148, 105 ], gauge: 20 };
+export function penTestCard( fonts ) {
+
+	const [ W, H ] = PEN_TEST.sheet, polys = [];
+	const text = ( t, size, x, y ) => { for ( const run of centerlineRuns( fonts.mono, 'poster-mono', t, size ) ) polys.push( lead( run.flatMap( p => [ p[ 0 ] + x, p[ 1 ] + y ] ) ) ); };
+	let y = 16;
+	for ( const w of PEN_TEST.widths ) {
+
+		const size = layoutPoster( { W, H, pen: w }, { display: () => 0, mono: () => 0 } ).sp;
+		text( w.toFixed( 1 ), 7, 10, y );                                 // the row's label, large enough for any pen
+		for ( const dy of [ - w / 2, w / 2 ] ) polys.push( lead( [ 28, y - 2.5 + dy, 28 + PEN_TEST.gauge, y - 2.5 + dy ] ) );
+		text( 'Heat 1,400 \u00b0C km', size, 54, y );
+		y += Math.max( 11, size * 1.7 );
+
+	}
+	const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${ W }mm" height="${ H }mm" viewBox="0 0 ${ W } ${ H }" fill="none" stroke="#000000" stroke-width="0.3" stroke-linecap="round" stroke-linejoin="round">\n  <path d="${ polys.map( polyPath ).join( '' ) }"/>\n</svg>\n`;
+	return { svg, polys, sheet: [ W, H ] };
 
 }

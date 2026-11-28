@@ -1,3 +1,5 @@
+<img src="src-tauri/icons/128x128.png" width="72" alt="Sectionr icon">
+
 # Sectionr
 
 A desktop app for creating pen-plotter artwork from 3D models. The Tauri app

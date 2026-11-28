@@ -1,6 +1,6 @@
 // node --test poster.test.js
 import assert from 'node:assert/strict';
-import { fitName, wrapSpecs, layoutPoster, composePoster, packViews, lead, LEAD, MARGIN, TICK, ARM, NAME_SIZE, VIEW_GAP } from './poster.js';
+import { fitName, wrapSpecs, layoutPoster, composePoster, packViews, penTestCard, PEN_TEST, lead, LEAD, PAUSE, MARGIN, TICK, ARM, NAME_SIZE, VIEW_GAP } from './poster.js';
 
 // every character 0.8 em wide in the display face, 0.6 in the mono
 const em = t => t.length * 0.8, mono = t => t.length * 0.6, measure = { display: em, mono };
@@ -102,9 +102,11 @@ assert( ! stacked.svg.includes( 'NaN' ) && stacked.layout.artScale > 0 );
 {
 
 	const { svg, layers } = posterOf( [ { curves: [ square ], name: 'Front left' }, { curves: [ square ], label: 'Side & top' }, { curves: [ square ] } ] );
-	assert.deepEqual( layers, [ '1 Front left', '2 Side & top', '3 View', '4 Lettering' ], 'numbered in plotting order, for plotting one layer at a time' );
+	assert.deepEqual( layers, [ '1 Corners', PAUSE, '2 Front left', '3 Side & top', '4 View', '5 Lettering' ], 'corner check, a pause, then numbered in plotting order' );
+	assert.equal( PAUSE[ 0 ], '!', 'AxiDraw pauses on a name whose very first character is !' );
+	assert( /<g id="pause"[^>]*>\s*<\/g>/.test( svg ), 'the pause layer is empty' );
 	const found = [ ...svg.matchAll( /<g id="([^"]+)" inkscape:groupmode="layer" inkscape:label="([^"]+)">/g ) ].map( m => [ m[ 1 ], m[ 2 ] ] );
-	assert.deepEqual( found, [ [ 'view-1', '1 Front left' ], [ 'view-2', '2 Side &#38; top' ], [ 'view-3', '3 View' ], [ 'lettering', '4 Lettering' ] ], 'layer names are escaped and in reading order' );
+	assert.deepEqual( found, [ [ 'corners', '1 Corners' ], [ 'pause', PAUSE ], [ 'view-1', '2 Front left' ], [ 'view-2', '3 Side &#38; top' ], [ 'view-3', '4 View' ], [ 'lettering', '5 Lettering' ] ], 'layer names are escaped and in reading order' );
 	assert.ok( svg.includes( 'xmlns:inkscape=' ) );
 	assert.equal( svg.replace( /<g [^>]*>[\s\S]*?<\/g>\n/g, '' ).includes( '<path' ), false, 'nothing is drawn outside a layer' );
 
@@ -119,5 +121,16 @@ assert.deepEqual( lead( [ 5, 5, 5, 5 ] ), [ 5, 5, 5, 5 ], 'a dot is left alone' 
 // --- wrapped facts come out even, not three and a stray one ---
 assert.deepEqual( wrapSpecs( [ 'aaaaaaaa', 'bbbbbbbbbbbb', 'cccccccc', 'dddddd' ], 1, 22, mono ), [ 'aaaaaaaa · bbbbbbbbbbbb', 'cccccccc · dddddd' ], 'three fit on the first line, but two and two is even' );
 assert.deepEqual( wrapSpecs( [ 'aa', 'bb' ], 1, 30, mono ), [ 'aa · bb' ], 'one line stays one line' );
+
+// --- pen test card: one pair of twin lines per width, exactly that far apart, all on the card ---
+{
+
+	const card = penTestCard( { display: font, mono: font } );
+	const twins = card.polys.filter( p => p.length === 6 && p[ 1 ] === p[ 5 ] && Math.abs( p[ 4 ] - p[ 2 ] - PEN_TEST.gauge ) < 1e-9 ).map( p => p[ 1 ] );
+	assert.equal( twins.length, PEN_TEST.widths.length * 2 );
+	PEN_TEST.widths.forEach( ( w, i ) => assert( Math.abs( twins[ i * 2 + 1 ] - twins[ i * 2 ] - w ) < 1e-9, `row ${ w }: lines ${ w } mm apart` ) );
+	for ( const p of card.polys ) for ( let i = 0; i < p.length; i += 2 ) assert( p[ i ] > 0 && p[ i ] < card.sheet[ 0 ] && p[ i + 1 ] > 0 && p[ i + 1 ] < card.sheet[ 1 ], 'nothing runs off the card' );
+
+}
 
 console.log( 'poster: name fitting, pen-scaled text, edge anchoring, tick clearance and multi-view packing passed' );

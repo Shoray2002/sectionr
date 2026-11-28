@@ -38,7 +38,15 @@ file; "Load config" and the MCP `load_design` tool read it.
 The **Poster** section sets the sheet, name, short name, index, category and
 facts. Tick **Show as poster** to see the composed sheet; Download SVG then saves
 that sheet. Text sizes follow the pen width under Stroke, so set that to the line your pen really
-draws (a fine-tip marker sold as 0.3 drew about 0.5 mm). Each letter is written in
+draws (a fine-tip marker sold as 0.3 drew about 0.5 mm). To measure a pen, plot the
+test card on an offcut of the real stock:
+
+```sh
+deno run -A scripts/pen-test-card.js output/pen-test-card.svg
+```
+
+Each row has twin lines 0.3 to 0.8 mm apart. The pen's width is the last row where
+they read as one line. Each letter is written in
 one stroke, left to right.
 
 **Add current view** captures the orientation in the 3D view. The Orientation
@@ -47,13 +55,18 @@ back left, back right, seen from above); any orientation you drag to works too.
 
 In the saved SVG each view is its own layer, so Inkscape and plotter tools can
 select, move or plot one view at a time. A layer is named by the view's label,
-else its preset (`Front left`), else `View`, and numbered in plotting order:
-`1 Side`, `2 Front`, `3 Lettering`. A typed label is also drawn under the view.
-The ticks, name and text are the last layer.
+else its preset (`Front left`), else `View`. A typed label is also drawn under the view.
 
-On an AxiDraw the number is what selects a layer: in AxiDraw Control choose the
-Layers tab and enter the number, or on the command line use `--mode layers --layer 3`.
-Plotting everything runs the layers from lowest to highest. Add two, three or
+Layers are numbered in plotting order: `1 Corners`, `2 Side`, `3 Front`, `4 Lettering`.
+The corner ticks come first as a check: they touch all four corners of the sheet, so
+a pen that is not reaching the paper somewhere shows before the drawing starts. After
+them is an empty layer whose name starts with `!`. In a full plot the AxiDraw stops
+there with the pen up; look at the four corners, then continue from the Resume tab.
+If a tick is missing or faint, fix the pen and plot layer 1 again.
+
+To plot one layer, choose the Layers tab in AxiDraw Control and enter its number
+(command line: `--mode layers --layer 4`). Single layers never pause. To plot without
+the pause, hide or delete the `!` layer in Inkscape. Add two, three or
 four to draw them on one sheet. The arrangement is automatic: views keep their
 order, every split into rows or columns is tried with the card both ways round,
 and the one with the largest drawing wins. One model can therefore be saved as

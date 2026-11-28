@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>sectionr</title>
+  <link rel="icon" type="image/svg+xml" href="./src-tauri/icons/icon.svg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <style>
     * { box-sizing: border-box; }
@@ -57,6 +58,7 @@
     .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 8px; }
     .grid2 button { margin-top: 0; }
     .panel h1 { font-size: 15px; margin: 0 0 14px; }
+    .panel h1 img { vertical-align: -7px; margin: 0 6px 0 -3px; }
     .panel h2 { font-size: 11px; text-transform: uppercase; color: #6b7280; margin: 20px 0 8px; letter-spacing: .05em; }
     .panel input[type=number], .panel input[type=text] { width: 90px; background: #262626; color: #e5e7eb; border: 1px solid #3a3a3a; border-radius: 4px; padding: 3px 6px; font-size: 12px; }
     .panel textarea { width: 100%; margin-top: 6px; background: #262626; color: #e5e7eb; border: 1px solid #3a3a3a; border-radius: 4px; padding: 6px; font-size: 12px; font-family: 'Space Mono', ui-monospace, monospace; resize: vertical; }
@@ -94,10 +96,11 @@
     <div id="preview"><div class="tag">projection preview</div><img id="posterImg" alt="Composed poster"><div id="previewLoader" class="loader"></div></div>
     <div id="panel" class="panel">
       <div id="panelScroll">
-      <h1>sectionr</h1>
+      <h1><img src="./src-tauri/icons/icon.svg" alt="" width="26" height="26">sectionr</h1>
 
       <button id="open" class="primary">Open model</button>
       <p class="hint">GLB · GLTF · OBJ · STL</p>
+      <div class="grid2"><button id="saveConfig" title="Save the model, orientation and every dial, for the same SVG later">Save config</button><button id="loadConfig" title="Load a saved config">Load config</button></div>
 
       <details class="sec" id="secOrientation" open><summary>Orientation</summary>
       <div class="grid3">
@@ -191,7 +194,7 @@
         <div class="row"><label>Views</label><button id="addView" type="button">Add current view</button></div>
         <div id="viewList"></div>
         <p class="hint" id="viewHint">One view: the orientation on the left. Add views to draw several on one sheet, all at the same scale.</p>
-        <p class="hint" id="viewNames" style="display:none">Each view is its own numbered layer in the SVG (1 Side, 2 Front, then the lettering), so AxiDraw can plot one at a time. Type in a box to rename a view and draw that label under it.</p>
+        <p class="hint" id="viewNames" style="display:none">Layers in the SVG are numbered for AxiDraw: 1 is the corner marks (a full plot pauses after them so you can check all four), then each view, then the lettering. Type in a box to rename a view and draw that label under it.</p>
         <div class="row"><label for="sheetPreset">Sheet</label><select id="sheetPreset"></select></div>
         <div class="row"><label for="orientation">Card</label><select id="orientation"><option value="auto">Whichever fits best</option><option value="portrait">Portrait</option><option value="landscape">Landscape</option></select></div>
         <div class="row"><label for="sheetW">Size (mm)</label><span><input id="sheetW" type="number" min="100" max="1500" style="width:64px"> × <input id="sheetH" type="number" min="100" max="1500" style="width:64px" aria-label="Sheet height"></span></div>
@@ -203,10 +206,6 @@
       <p class="hint">Measure the card and enter its real size. Text sizes follow the pen width under Stroke, so set that to the line your pen really draws.</p>
       </details>
 
-      <details class="sec" id="secConfig" open><summary>Config</summary>
-      <div class="grid2"><button id="saveConfig">Save</button><button id="loadConfig">Load</button></div>
-      <p class="hint">Model, orientation and every dial, for the same SVG later.</p>
-      </details>
       </div>
       <div id="footer">
         <div id="output"></div>
